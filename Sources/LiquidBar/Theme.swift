@@ -21,9 +21,9 @@ enum Theme {
     static let warm = dynamic(light: 0xA9611F, dark: 0xE5AE6B)
     static let hot = dynamic(light: 0xA83224, dark: 0xF0806A)
 
-    static let cpuLine = dynamic(light: 0xC2603F, dark: 0xE08A6B)
+    static let cpuLine = dynamic(light: 0xD6336C, dark: 0xF48FB1)
     static let pumpLine = dynamic(light: 0x5F87A0, dark: 0x8FB6CC)
-    static let gpuLine = dynamic(light: 0x8C7A3F, dark: 0xC9B775)
+    static let gpuLine = dynamic(light: 0x1E3A8A, dark: 0x60A5FA)
 
     static let shadow = Color.black.opacity(0.05)
 

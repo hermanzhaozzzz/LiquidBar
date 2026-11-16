@@ -63,8 +63,9 @@ with NCT6798D. LiquidBar does not change the BIOS PWM/DC mode.
   The right column starts with an **All lighting** card that applies color,
   effect and brightness to every group; each group can then be adjusted
   separately. A group with a single channel does not offer “All channels”.
-  Connect cooler ARGB to the
-  appropriate motherboard 5 V ARGB header, not a proprietary NZXT lighting connector.
+  The cooler ARGB and the GPU ARGB input share the motherboard's 5 V ARGB
+  header; the **Cooler + GPU lighting** group writes that channel. Do not
+  connect standard ARGB to a proprietary NZXT lighting connector.
 - Motherboard fans remain under existing firmware control by default. The main
   panel has a separate Radiator Fan slider for a confirmed CPU_FAN header
   (30–100%), with measured RPM/duty, automatic/manual state and a button to
