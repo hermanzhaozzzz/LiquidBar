@@ -4,22 +4,13 @@ import Testing
 @testable import LiquidBar
 
 @Test @MainActor
-func menuBarSelectsCPUOrGPUWithoutChangingLiquidPreference() {
-    #expect(AppModel.formatMenuBarText(cpuTemperature: 61.2, liquidTemperature: nil,
-                                      showLiquidTemperature: false, gpuTemperature: 52.4,
+func menuBarSelectsCPUOrGPU() {
+    #expect(AppModel.formatMenuBarText(cpuTemperature: 61.2, gpuTemperature: 52.4,
                                       temperatureDisplay: .gpu) == "GPU 52°")
-    #expect(AppModel.formatMenuBarText(cpuTemperature: 61.2, liquidTemperature: nil,
-                                      showLiquidTemperature: false, gpuTemperature: 52.4,
+    #expect(AppModel.formatMenuBarText(cpuTemperature: 61.2, gpuTemperature: 52.4,
                                       temperatureDisplay: .cpuAndGPU) == "CPU 61°  GPU 52°")
-    #expect(AppModel.formatMenuBarText(cpuTemperature: 61.2, liquidTemperature: nil,
-                                      showLiquidTemperature: false, gpuTemperature: 52.4,
+    #expect(AppModel.formatMenuBarText(cpuTemperature: 61.2, gpuTemperature: 52.4,
                                       temperatureDisplay: .cpu) == "CPU 61°")
-    let withLiquid = AppModel.formatMenuBarText(cpuTemperature: 61.2, liquidTemperature: 34,
-                                               showLiquidTemperature: true, gpuTemperature: 52.4,
-                                               temperatureDisplay: .gpu)
-    #expect(withLiquid.hasPrefix("GPU 52°"))
-    #expect(withLiquid.contains("34°"))
-    #expect(!withLiquid.contains("CPU"))
 }
 
 @Test @MainActor
@@ -27,15 +18,12 @@ func menuBarNeverSubstitutesCPUForMissingOrStaleGPU() {
     let now = Date()
     let stale = GPUSnapshot(sampledAt: now.addingTimeInterval(-7),
                             devices: [GPUReading(id: 1, name: "Radeon", temperature: 52)])
-    #expect(AppModel.formatMenuBarText(cpuTemperature: 61, liquidTemperature: nil,
-                                      showLiquidTemperature: false,
+    #expect(AppModel.formatMenuBarText(cpuTemperature: 61,
                                       gpuTemperature: stale.primaryReading(now: now)?.temperature,
                                       temperatureDisplay: .gpu) == "GPU --°")
-    #expect(AppModel.formatMenuBarText(cpuTemperature: 61, liquidTemperature: nil,
-                                      showLiquidTemperature: false,
+    #expect(AppModel.formatMenuBarText(cpuTemperature: 61,
                                       temperatureDisplay: .cpuAndGPU) == "CPU 61°  GPU --°")
-    #expect(AppModel.formatMenuBarText(cpuTemperature: 61, liquidTemperature: nil,
-                                      showLiquidTemperature: false, gpuTemperature: .nan,
+    #expect(AppModel.formatMenuBarText(cpuTemperature: 61, gpuTemperature: .nan,
                                       temperatureDisplay: .gpu) == "GPU --°")
 }
 
@@ -45,13 +33,11 @@ func menuBarTemperaturePreferencePersistsWithoutChangingCoolingSettings() {
     defer { try? FileManager.default.removeItem(at: directory) }
     let store = SettingsStore(baseDirectory: directory)
     store.value.manualFanDuty = [42, 53, 61]
-    store.value.showLiquidTemperatureInMenuBar = true
     for mode in MenuBarTemperatureDisplay.allCases {
         store.value.menuBarTemperatureDisplay = mode
         let restored = SettingsStore(baseDirectory: directory)
         #expect(restored.value.menuBarTemperatureDisplay == mode)
         #expect(restored.value.manualFanDuty == [42, 53, 61])
-        #expect(restored.value.showLiquidTemperatureInMenuBar == true)
     }
 }
 
@@ -62,21 +48,18 @@ func menuBarColorsUseEachSensorAndKeepGPUThresholdsVisualOnly() {
     thresholds.cpuCritical = 80
     let cpu = MenuBarTemperatureItem(sensor: .cpu, temperature: 70, thresholds: thresholds)
     let gpu = MenuBarTemperatureItem(sensor: .gpu, temperature: 69.9, thresholds: thresholds)
-    let liquid = MenuBarTemperatureItem(sensor: .liquid, temperature: 46, thresholds: thresholds)
     #expect(cpu.level == .warning)
     #expect(gpu.level == .normal)
-    #expect(liquid.level == .warning)
     #expect(MenuBarTemperatureItem(sensor: .gpu, temperature: 70, thresholds: thresholds).level == .warning)
     #expect(MenuBarTemperatureItem(sensor: .gpu, temperature: 85, thresholds: thresholds).level == .critical)
     #expect(MenuBarTemperatureItem(sensor: .gpu, temperature: nil, thresholds: thresholds).level == nil)
     #expect(MenuBarTemperatureItem(sensor: .gpu, temperature: .nan, thresholds: thresholds).formattedTemperature == "--°")
-    #expect(ThermalPolicy.instantaneousSeverity(cpu: 60, liquid: nil, thresholds: thresholds) == .normal)
+    #expect(ThermalPolicy.instantaneousSeverity(cpu: 60, thresholds: thresholds) == .normal)
 }
 
 @Test @MainActor
 func menuBarNativeSymbolsKeepIndependentColorsDuringCPUAlarm() throws {
-    let items = AppModel.menuBarItems(cpuTemperature: 95, liquidTemperature: nil,
-                                      showLiquidTemperature: false, gpuTemperature: 52,
+    let items = AppModel.menuBarItems(cpuTemperature: 95, gpuTemperature: 52,
                                       temperatureDisplay: .cpuAndGPU)
     let title = MenuBarTemperatureRenderer.title(items: items, alert: .critical)
     let string = title.string as NSString
@@ -118,8 +101,8 @@ func menuBarNativeSymbolsKeepIndependentColorsDuringCPUAlarm() throws {
                 NSAttributedString(string: fixture.0, attributes: [
                     .font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.labelColor,
                 ]).draw(at: NSPoint(x: 16, y: y))
-                let fixtureItems = AppModel.menuBarItems(cpuTemperature: fixture.1, liquidTemperature: nil,
-                                                        showLiquidTemperature: false, gpuTemperature: fixture.2,
+                let fixtureItems = AppModel.menuBarItems(cpuTemperature: fixture.1,
+                                                        gpuTemperature: fixture.2,
                                                         temperatureDisplay: .cpuAndGPU)
                 MenuBarTemperatureRenderer.title(items: fixtureItems, alert: fixture.3)
                     .draw(at: NSPoint(x: 230, y: y))

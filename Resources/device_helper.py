@@ -27,24 +27,20 @@ from liquidctl.driver import find_liquidctl_devices
 
 logging.getLogger("liquidctl").setLevel(logging.CRITICAL)
 logger = logging.getLogger(__name__)
-FAN_MINIMUM, PUMP_MINIMUM = 30, 50
-PUMP_AUTO_PROFILE = [(20, 50), (30, 60), (40, 80), (50, 100)]
+FAN_MINIMUM = 30
 CURVE_TIMEOUT = 15.0
 PRODUCTS = {
     "smart": (0x1E71, {0x2006, 0x200D, 0x200F}),
-    "kraken": (0x1E71, {0x2007}),
     "aura": (0x0B05, {0x18F3, 0x1939, 0x19AF}),
     "ld": (0x3633, {10}),
 }
 CAPABILITIES = {
     "smart": ["fan_control", "fan_rpm", "lighting"],
-    "kraken": ["pump_control", "liquid_temperature"],
     "aura": ["lighting"],
     "ld": ["display"],
 }
 CHANNELS = {
     "smart": ["fan1", "fan2", "fan3", "led1", "led2", "sync"],
-    "kraken": ["pump"],
     "aura": ["sync", "led1", "led2", "led3", "led4"],
     "ld": ["display"],
 }
@@ -254,7 +250,7 @@ class DeviceManager:
         if not force and time.monotonic() - self.last_scan < 15:
             return
         self.last_scan = time.monotonic()
-        for vendor, roles in [(0x1E71, ("smart", "kraken")), (0x0B05, ("aura",))]:
+        for vendor, roles in [(0x1E71, ("smart",)), (0x0B05, ("aura",))]:
             try:
                 candidates = list(find_liquidctl_devices(vendor=vendor))
             except Exception as error:
@@ -344,21 +340,15 @@ class DeviceManager:
 
     def status(self) -> dict[str, Any]:
         self.discover()
-        status: dict[str, dict[str, Any]] = {"smart": {}, "kraken": {}}
-        for role in status:
-            if role not in self.devices:
-                continue
+        smart: dict[str, Any] = {}
+        if "smart" in self.devices:
             try:
-                device = self.require(role)
-                status[role] = {label: value for label, value, _ in device.get_status()}
-                self.errors.pop(role, None)
+                device = self.require("smart")
+                smart = {label: value for label, value, _ in device.get_status()}
+                self.errors.pop("smart", None)
             except Exception as error:
-                self.failed(role, error)
-        smart, kraken = status["smart"], status["kraken"]
+                self.failed("smart", error)
         return {
-            "liquid_temperature": kraken.get("Liquid temperature"),
-            "pump_rpm": kraken.get("Pump speed"),
-            "pump_duty": kraken.get("Pump duty"),
             "fan_rpm": [smart.get(f"Fan {i} speed") for i in range(1, 4)],
             "fan_duty": [smart.get(f"Fan {i} duty") for i in range(1, 4)],
             "fan_modes": [smart.get(f"Fan {i} control mode") for i in range(1, 4)],
@@ -373,17 +363,10 @@ class DeviceManager:
             },
         }
 
-    def set_pump_auto(self) -> None:
-        self.require("kraken").set_speed_profile("pump", PUMP_AUTO_PROFILE)
-
     def set_speed(self, role: str, channel: str, duty: Any) -> None:
-        if role == "smart" and channel in {"fan1", "fan2", "fan3", "sync"}:
-            minimum = FAN_MINIMUM
-        elif role == "kraken" and channel == "pump":
-            minimum = PUMP_MINIMUM
-        else:
+        if role != "smart" or channel not in {"fan1", "fan2", "fan3", "sync"}:
             raise ValueError(f"unsupported speed target: {role}/{channel}")
-        value = max(minimum, int(number(duty, "duty", 0, 100)))
+        value = max(FAN_MINIMUM, int(number(duty, "duty", 0, 100)))
         device = self.require(role)
         try:
             device.set_fixed_speed(channel, value)
@@ -395,7 +378,6 @@ class DeviceManager:
     def apply(
         self,
         fans: list[int] | None = None,
-        pump: int | None = None,
         curve: bool = False,
     ) -> dict[str, Any]:
         if not isinstance(curve, bool):
@@ -407,8 +389,6 @@ class DeviceManager:
                 raise ValueError("exactly three fan duties are required")
             for duty in fans:
                 number(duty, "fan duty", 0, 100)
-        if pump is not None:
-            number(pump, "pump duty", 0, 100)
         self.discover()
         if curve:
             self.require("smart")
@@ -416,38 +396,23 @@ class DeviceManager:
             self.curve_failsafe = None
         applied: dict[str, bool] = {}
         errors: dict[str, str] = {}
-        skipped: list[str] = []
         completed_channels: list[str] = []
-        for role, duties in [
-            ("smart", fans),
-            ("kraken", None if pump is None else [pump]),
-        ]:
-            if duties is None:
-                continue
-            if (
-                role == "kraken"
-                and role not in self.devices
-                and role not in self.errors
-                and fans is not None
-            ):
-                skipped.append(role)
-                continue
+        if fans is not None:
             try:
-                for index, duty in enumerate(duties, 1):
-                    channel = f"fan{index}" if role == "smart" else "pump"
-                    self.set_speed(role, channel, duty)
-                    completed_channels.append(f"{role}/{channel}")
-                applied[role] = True
+                for index, duty in enumerate(fans, 1):
+                    channel = f"fan{index}"
+                    self.set_speed("smart", channel, duty)
+                    completed_channels.append(f"smart/{channel}")
+                applied["smart"] = True
             except Exception as error:
-                applied[role] = False
-                errors[role] = f"{type(error).__name__}: {error}"
+                applied["smart"] = False
+                errors["smart"] = f"{type(error).__name__}: {error}"
         if applied.get("smart"):
             self.curve_deadline = time.monotonic() + CURVE_TIMEOUT if curve else None
         return {
             "applied": bool(applied) and all(applied.values()),
             "devices": applied,
             "errors": errors,
-            "skipped": skipped,
             "completed_channels": completed_channels,
         }
 
@@ -566,8 +531,8 @@ def read_status() -> dict[str, Any]:
     return manager.status()
 
 
-def apply_speeds(fans: list[int], pump: int | None = None) -> dict[str, Any]:
-    return manager.apply(fans, pump)
+def apply_speeds(fans: list[int]) -> dict[str, Any]:
+    return manager.apply(fans)
 
 
 def dispatch(command: dict[str, Any]) -> dict[str, Any]:
@@ -580,9 +545,6 @@ def dispatch(command: dict[str, Any]) -> dict[str, Any]:
         manager.disconnect_all()
         manager.discover(force=True)
         return manager.status()
-    if action == "pump_auto":
-        manager.set_pump_auto()
-        return {"applied": True}
     if action == "set":
         if command.get("device") == "smart" and manager.curve_deadline is not None:
             safe = manager.failsafe("manual channel override")
@@ -593,9 +555,7 @@ def dispatch(command: dict[str, Any]) -> dict[str, Any]:
         )
         return {"applied": True}
     if action == "apply":
-        return manager.apply(
-            command.get("fans"), command.get("pump"), command.get("curve", False)
-        )
+        return manager.apply(command.get("fans"), command.get("curve", False))
     if action == "curve_disarm":
         return manager.failsafe("curve disabled")
     if action == "lighting":

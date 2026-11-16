@@ -26,7 +26,6 @@ struct PopoverView: View {
                     chartCard
                     if model.snapshot.hasSmart || model.showRadiatorControl { presetRow }
                     if model.snapshot.hasSmart { smartCard }
-                    if model.snapshot.hasPump { krakenCard }
                     if model.showRadiatorControl { motherboardCard }
                     if let gpu = model.gpuReading { gpuCard(gpu) }
                     if !model.snapshot.hasCoolingControl && model.gpuReading == nil { noDevicesCard }
@@ -103,7 +102,7 @@ struct PopoverView: View {
         case "smart": return "Smart Device V2"
         case "aura": return "ASUS AURA"
         case "ld": return "DeepCool LD"
-        default: return "Kraken"
+        default: return role
         }
     }
 
@@ -123,22 +122,13 @@ struct PopoverView: View {
                     tint: Theme.sensorColor(for: gpuSeverity)
                 )
             }
-            if model.snapshot.hasLiquidSensor {
-                SensorTile(
-                    title: L10n.text("liquid"),
-                    value: temperature(model.snapshot.liquidTemperature),
-                    symbol: "drop.fill",
-                    tint: Theme.sensorColor(for: severityForLiquid)
-                )
-            } else {
-                SensorTile(
-                    title: L10n.text("cpuPower"),
-                    value: model.cpuPower.map { String(format: "%.0f", $0) } ?? "--",
-                    unit: "W",
-                    symbol: "bolt.fill",
-                    tint: Theme.accent
-                )
-            }
+            SensorTile(
+                title: L10n.text("cpuPower"),
+                value: model.cpuPower.map { String(format: "%.0f", $0) } ?? "--",
+                unit: "W",
+                symbol: "bolt.fill",
+                tint: Theme.accent
+            )
         }
     }
 
@@ -161,12 +151,10 @@ struct PopoverView: View {
             }
             TemperatureChart(
                 samples: model.chartSamples,
-                showsLiquid: model.snapshot.hasLiquidSensor,
                 showsGPU: model.gpuReading != nil
             )
             .frame(height: 82)
             ChartLegend(
-                showsLiquid: model.snapshot.hasLiquidSensor,
                 showsGPU: model.gpuReading != nil
             )
         }
@@ -184,7 +172,7 @@ struct PopoverView: View {
                 ) {
                     model.applyPreset(id)
                 }
-                .disabled(model.busy || (!model.snapshot.hasSmart && !model.snapshot.hasPump))
+                .disabled(model.busy || !model.snapshot.hasSmart)
             }
         }
     }
@@ -257,33 +245,6 @@ struct PopoverView: View {
         .cardSurface(padding: 11)
     }
 
-    private var krakenCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            deviceHeader(symbol: "drop.fill", title: "NZXT Kraken", tint: Theme.liquidLine) {
-                HStack(spacing: 7) {
-                    if let liquid = model.snapshot.liquidTemperature {
-                        Pill(text: String(format: "%.0f°C", liquid), color: Theme.liquidLine)
-                    }
-                    ModeSwitch(isAutomatic: .constant(model.pumpAutomatic), enabled: !model.busy) { automatic in
-                        model.setPumpAutomatic(automatic)
-                    }
-                    .help(L10n.text("pumpAutoHelp"))
-                }
-            }
-            FanControlRow(
-                name: L10n.text("pump"),
-                symbol: "drop.circle.fill",
-                target: $model.pumpTarget,
-                minimum: 50,
-                rpm: model.snapshot.pumpRPM,
-                actualDuty: model.snapshot.pumpDuty,
-                enabled: !model.busy,
-                onCommit: model.applyPump
-            )
-        }
-        .cardSurface(padding: 11)
-    }
-
     private var motherboardCard: some View {
         VStack(alignment: .leading, spacing: 6) {
             deviceHeader(symbol: "cpu", title: L10n.text("motherboardFan")) {
@@ -299,6 +260,34 @@ struct PopoverView: View {
                 enabled: model.canControlRadiator,
                 onCommit: { Task { await model.applyMotherboard(.cpu) } }
             )
+            if model.fanServiceHealth == .installed || model.aioPumpRPM != nil {
+                HStack(spacing: 6) {
+                    Image(systemName: "drop.circle.fill")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(Theme.pumpLine)
+                        .frame(width: 14)
+                    Text(L10n.text("pumpAioReadOnly"))
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Theme.ink)
+                        .lineLimit(1)
+                    Pill(text: L10n.text("monitorOnlyShort"), color: Theme.secondaryInk)
+                    Spacer(minLength: 6)
+                    Text(model.aioPumpRPM.map { "\($0) RPM" } ?? "-- RPM")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(Theme.secondaryInk)
+                    if let duty = model.aioPumpDuty {
+                        Text("· \(duty)%")
+                            .font(.system(size: 9, design: .monospaced))
+                            .foregroundStyle(Theme.tertiaryInk)
+                    }
+                    if let automatic = model.aioPumpAutomatic {
+                        Pill(text: L10n.text(automatic ? "automatic" : "manual"),
+                             color: automatic ? Theme.cool : Theme.accent)
+                    }
+                }
+                .padding(.top, 1)
+                .help(L10n.text("pumpAioHelp"))
+            }
             if model.motherboardBusy {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.mini)
@@ -473,14 +462,6 @@ struct PopoverView: View {
         let thresholds = store.value.thresholds
         if value >= thresholds.cpuCritical { return .critical }
         if value >= thresholds.cpuWarning { return .warning }
-        return .normal
-    }
-
-    private var severityForLiquid: AlertSeverity {
-        guard let value = model.snapshot.liquidTemperature else { return .normal }
-        let thresholds = store.value.thresholds
-        if value >= thresholds.liquidCritical { return .critical }
-        if value >= thresholds.liquidWarning { return .warning }
         return .normal
     }
 

@@ -49,6 +49,9 @@ final class AppModel: ObservableObject {
     @Published private(set) var motherboardSnapshot: MotherboardFanSnapshot?
     @Published private(set) var motherboardError: String?
     @Published private(set) var motherboardTestResult: String?
+    @Published private(set) var aioPumpRPM: Int?
+    @Published private(set) var aioPumpDuty: Int?
+    @Published private(set) var aioPumpAutomatic: Bool?
     @Published private(set) var fanServiceStatus: FanControlStatus?
     @Published private(set) var fanServiceHealth: FanServiceHealth =
         FanServiceInspector.inspect()
@@ -58,8 +61,6 @@ final class AppModel: ObservableObject {
     @Published private(set) var lastError: String?
     @Published private(set) var loginItemStatus: SMAppService.Status = .notRegistered
     @Published var fanTargets = [50.0, 50.0, 50.0]
-    @Published var pumpTarget = 70.0
-    @Published var pumpAutomatic = false
     @Published private(set) var radiatorAutomaticOverride: Bool?
     @Published var selectedRange: ChartRange = .fifteenMinutes
     @Published var popoverOpen = false
@@ -77,10 +78,14 @@ final class AppModel: ObservableObject {
     private let fanServiceInstalled: () -> Bool
     // CPU telemetry never shares the actor/process that may await fan-control authorization.
     private let cpuTelemetry = MotherboardService()
+    // Read-only pump monitor; separate from CPU telemetry so polling never
+    // initializes the SuperIO window unless the user opens the panel.
+    private let pumpTelemetry = MotherboardService()
     private let cpuLoad = SystemCPULoad()
     private let gpuReader = GPUReader()
     private var commandError: String?
     private var lastCurveDuty: Int?
+    private var lastCurveDuties: [Int]?
     private var lastCurveWrite = Date.distantPast
     private var motherboardInitialized = false
     private var persistentSessionPrepared = false
@@ -95,12 +100,13 @@ final class AppModel: ObservableObject {
     private var boardTemperature: Double?
     private var boardPower: Double?
     private var deviceTask: Task<Void, Never>?
+    private var pumpTask: Task<Void, Never>?
     private var failureStartedAt: Date?
     private var didNotifyDeviceFailure = false
     private var candidateSeverity: AlertSeverity = .normal
     private var candidateStartedAt = Date()
     private var recoveryStartedAt: Date?
-    private var emergencyRestore: (fans: [Int], pump: Int, pumpAutomatic: Bool)?
+    private var emergencyRestore: [Int]?
     private var lastHistoryAt = Date.distantPast
     private var started = false
 
@@ -115,13 +121,10 @@ final class AppModel: ObservableObject {
         self.settingsStore = resolvedSettingsStore
         self.historyStore = resolvedHistoryStore
         let settings = resolvedSettingsStore.value
-        pumpAutomatic = settings.pumpAutomatic == true
         if let presetID = settings.lastPreset, let preset = settings.presets[presetID] {
             fanTargets = Array(repeating: Double(preset.fanDuty), count: 3)
-            pumpTarget = Double(preset.pumpDuty)
         } else {
             fanTargets = settings.manualFanDuty.map(Double.init)
-            pumpTarget = Double(settings.manualPumpDuty)
         }
     }
 
@@ -131,6 +134,7 @@ final class AppModel: ObservableObject {
         powerTask?.cancel()
         motherboardTask?.cancel()
         deviceTask?.cancel()
+        pumpTask?.cancel()
     }
 
     var menuBarText: String {
@@ -140,9 +144,6 @@ final class AppModel: ObservableObject {
     var menuBarItems: [MenuBarTemperatureItem] {
         Self.menuBarItems(
             cpuTemperature: ThermalPolicy.freshReading(cpuTemperature, sampledAt: cpuReadAt),
-            liquidTemperature: Date().timeIntervalSince(snapshot.timestamp) <= 15 ? snapshot.liquidTemperature : nil,
-            showLiquidTemperature: settingsStore.value.showLiquidTemperatureInMenuBar == true,
-            liquidSensorAvailable: snapshot.hasLiquidSensor,
             gpuTemperature: gpuReading?.temperature,
             temperatureDisplay: settingsStore.value.menuBarTemperatureDisplay ?? .cpu,
             thresholds: settingsStore.value.thresholds
@@ -151,20 +152,15 @@ final class AppModel: ObservableObject {
 
     static func formatMenuBarText(
         cpuTemperature: Double?,
-        liquidTemperature: Double?,
-        showLiquidTemperature: Bool,
-        liquidSensorAvailable: Bool = true,
         gpuTemperature: Double? = nil,
         temperatureDisplay: MenuBarTemperatureDisplay = .cpu
     ) -> String {
-        menuBarItems(cpuTemperature: cpuTemperature, liquidTemperature: liquidTemperature,
-                     showLiquidTemperature: showLiquidTemperature, liquidSensorAvailable: liquidSensorAvailable,
-                     gpuTemperature: gpuTemperature, temperatureDisplay: temperatureDisplay)
+        menuBarItems(cpuTemperature: cpuTemperature, gpuTemperature: gpuTemperature,
+                     temperatureDisplay: temperatureDisplay)
             .map(\.accessibilityText).joined(separator: "  ")
     }
 
-    static func menuBarItems(cpuTemperature: Double?, liquidTemperature: Double?,
-                             showLiquidTemperature: Bool, liquidSensorAvailable: Bool = true,
+    static func menuBarItems(cpuTemperature: Double?,
                              gpuTemperature: Double? = nil, temperatureDisplay: MenuBarTemperatureDisplay = .cpu,
                              thresholds: AlertThresholds = AlertThresholds()) -> [MenuBarTemperatureItem] {
         var items: [MenuBarTemperatureItem] = []
@@ -173,9 +169,6 @@ final class AppModel: ObservableObject {
         }
         if temperatureDisplay != .cpu {
             items.append(MenuBarTemperatureItem(sensor: .gpu, temperature: gpuTemperature, thresholds: thresholds))
-        }
-        if showLiquidTemperature && liquidSensorAvailable {
-            items.append(MenuBarTemperatureItem(sensor: .liquid, temperature: liquidTemperature, thresholds: thresholds))
         }
         return items
     }
@@ -244,9 +237,6 @@ final class AppModel: ObservableObject {
         cpuUtilization = 37
         snapshot = DeviceSnapshot(
             timestamp: Date(),
-            liquidTemperature: 36.2,
-            pumpRPM: 2140,
-            pumpDuty: 70,
             fanRPM: [980, 1020, nil],
             fanDuty: [50, 50, nil],
             fanModes: ["manual", "manual", nil],
@@ -263,11 +253,6 @@ final class AppModel: ObservableObject {
                     capabilities: ["lighting"],
                     channels: ["sync", "led1", "led2", "led3", "led4"]
                 ),
-                "kraken": DeviceCapability(
-                    connected: true,
-                    capabilities: ["pump_control", "liquid_temperature"],
-                    channels: []
-                ),
             ],
             errors: [:]
         )
@@ -276,7 +261,6 @@ final class AppModel: ObservableObject {
                        fanRPM: 1100, fanPercent: 32, powerWatts: 140),
         ])
         fanTargets = [50, 50, 50]
-        pumpAutomatic = true
         fanServiceStatus = FanControlStatus(
             cpuIndex: 1, chipID: 54315, driverVersion: "0.7.2",
             rpm: 1448, duty: 53, automatic: true, temperature: 61.9,
@@ -294,6 +278,11 @@ final class AppModel: ObservableObject {
         powerTask?.cancel()
         motherboardTask?.cancel()
         deviceTask?.cancel()
+        pumpTask?.cancel()
+        pumpTask = nil
+        aioPumpRPM = nil
+        aioPumpDuty = nil
+        aioPumpAutomatic = nil
         var shutdownErrors: [String] = []
         if !ignoringFanService {
             do { try await privilegedFans.shutdown() }
@@ -305,6 +294,8 @@ final class AppModel: ObservableObject {
         catch { shutdownErrors.append("Motherboard shutdown: \(error.localizedDescription)") }
         do { try await cpuTelemetry.shutdown() }
         catch { AppLogger.shared.log("CPU telemetry shutdown: \(error.localizedDescription)") }
+        do { try await pumpTelemetry.shutdown() }
+        catch { AppLogger.shared.log("Pump telemetry shutdown: \(error.localizedDescription)") }
         historyStore.flush()
         do { try await liquidctl.stop() }
         catch { shutdownErrors.append("USB shutdown: \(error.localizedDescription)") }
@@ -330,6 +321,7 @@ final class AppModel: ObservableObject {
 
     func handleSleep() async {
         suspended = true
+        stopPumpMonitoring()
         gpuSnapshot = .unavailable
         do { try await privilegedFans.shutdown() }
         catch { motherboardError = error.localizedDescription }
@@ -341,6 +333,53 @@ final class AppModel: ObservableObject {
 
     func setPopoverOpen(_ open: Bool) {
         popoverOpen = open
+        if open { startPumpMonitoring() } else { stopPumpMonitoring() }
+    }
+
+    // Read-only AIO_PUMP telemetry for the panel. Explicitly initializes the
+    // motherboard engine only while the panel is open; CPU polling stays pure.
+    private func startPumpMonitoring() {
+        guard pumpTask == nil, !suspended else { return }
+        let index = settingsStore.value.motherboardMapping?.pumpIndex ?? 5
+        pumpTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                _ = try await self.pumpTelemetry.initializeFans()
+            } catch {
+                self.clearPumpReading()
+                self.pumpTask = nil
+                return
+            }
+            while !Task.isCancelled {
+                do {
+                    let snapshot = try await self.pumpTelemetry.readFans()
+                    if let pump = snapshot.fans.first(where: { $0.index == index }) {
+                        self.aioPumpRPM = pump.rpm
+                        self.aioPumpDuty = pump.duty
+                        self.aioPumpAutomatic = pump.automatic
+                    } else {
+                        self.clearPumpReading()
+                    }
+                } catch {
+                    self.clearPumpReading()
+                }
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+            }
+            self.pumpTask = nil
+        }
+    }
+
+    private func stopPumpMonitoring() {
+        pumpTask?.cancel()
+        pumpTask = nil
+        clearPumpReading()
+        Task { try? await pumpTelemetry.shutdown() }
+    }
+
+    private func clearPumpReading() {
+        aioPumpRPM = nil
+        aioPumpDuty = nil
+        aioPumpAutomatic = nil
     }
 
     func refreshNow() {
@@ -372,76 +411,48 @@ final class AppModel: ObservableObject {
     func applyFan(index: Int) {
         guard fanTargets.indices.contains(index), snapshot.hasSmart, !busy else { return }
         let wasCurve = settingsStore.value.fanCurve?.enabled == true
-        let curveDuties = fanTargets.map { min(100, max(30, Int($0.rounded()))) }
+        let frozenDuties = lastCurveDuties ?? (0..<3).map { channel in
+            min(100, max(30, snapshot.fanDuty[channel] ?? Int(fanTargets[channel].rounded())))
+        }
         disableCurve()
         if settingsStore.value.linkedFans {
             fanTargets = Array(repeating: fanTargets[index], count: 3)
             applyManualState()
             return
         }
+        if wasCurve {
+            fanTargets = frozenDuties.map(Double.init)
+        }
         let duty = Int(fanTargets[index].rounded())
         fanTargets[index] = Double(min(100, max(30, duty)))
         settingsStore.value.lastPreset = nil
         settingsStore.value.manualFanDuty = fanTargets.map { Int($0.rounded()) }
         Task {
-            // Freeze the current curve output as manual targets instead of the
-            // helper's full-speed override, then move only the dragged channel.
+            // Freeze the compensated curve output as manual targets instead of
+            // the helper's full-speed override, then move only the dragged channel.
             if wasCurve {
                 await performWrite {
-                    try await self.liquidctl.apply(fans: curveDuties, pump: nil, curve: false)
+                    try await self.liquidctl.apply(fans: frozenDuties, curve: false)
                 }
             }
             await performWrite { try await self.liquidctl.setFan(index: index + 1, duty: duty) }
         }
     }
 
-    func applyPump() {
-        guard snapshot.hasPump, !busy else { return }
-        let duty = min(100, max(50, Int(pumpTarget.rounded())))
-        pumpTarget = Double(duty)
-        pumpAutomatic = false
-        settingsStore.value.pumpAutomatic = false
-        settingsStore.value.lastPreset = nil
-        settingsStore.value.manualPumpDuty = duty
-        Task { await performWrite { try await self.liquidctl.setPump(duty: duty) } }
-    }
-
-    func setPumpAutomatic(_ enabled: Bool) {
-        guard snapshot.hasPump, !busy else { return }
-        pumpAutomatic = enabled
-        settingsStore.value.pumpAutomatic = enabled
-        guard enabled else {
-            if let duty = snapshot.pumpDuty, (50...100).contains(duty) {
-                pumpTarget = Double(duty)
-            }
-            applyPump()
-            return
-        }
-        Task {
-            let ok = await performWrite { try await self.liquidctl.setPumpAutomatic() }
-            if !ok {
-                pumpAutomatic = false
-                settingsStore.value.pumpAutomatic = false
-            }
-        }
-    }
-
     func applyPreset(_ id: PresetID) {
         guard let preset = settingsStore.value.presets[id], !busy else { return }
+        let duties = settingsStore.value.fanDuties(base: preset.fanDuty)
         disableCurve()
         fanTargets = Array(repeating: Double(preset.fanDuty), count: 3)
         if let radiator = preset.radiatorDuty {
             motherboardCPUTarget = Double(min(100, max(30, radiator)))
         }
         settingsStore.value.lastPreset = id
-        settingsStore.value.manualFanDuty = Array(repeating: preset.fanDuty, count: 3)
+        settingsStore.value.manualFanDuty = duties
         Task {
             if self.snapshot.hasSmart {
                 await performWrite {
-                    try await self.liquidctl.apply(
-                        fans: Array(repeating: preset.fanDuty, count: 3),
-                        pump: nil
-                    )
+                    try await self.liquidctl.apply(fans: duties)
                 }
             }
             if self.radiatorMappingConfirmed {
@@ -498,9 +509,8 @@ final class AppModel: ObservableObject {
         GPU: \(gpuReading?.name ?? "unavailable")
         GPU temperature: \(gpuReading?.temperature.map { String(format: "%.1f °C", $0) } ?? "unavailable")
         GPU fan: \(gpuReading?.fanRPM.map(String.init) ?? "--") rpm (monitoring only)
-        Liquid: \(snapshot.liquidTemperature.map { String(format: "%.1f °C", $0) } ?? "unavailable")
         Fans: \(snapshot.fanRPM.map { $0.map(String.init) ?? "--" }.joined(separator: ", ")) rpm
-        Pump: \(snapshot.pumpRPM.map(String.init) ?? "--") rpm
+        Pump (AIO_PUMP, read-only): \(aioPumpRPM.map(String.init) ?? "--") rpm
         Noise: \(snapshot.noiseLevel.map(String.init) ?? "--") dB
         Connected: \(snapshot.connected)
         Last error: \(lastError ?? "none")
@@ -613,9 +623,6 @@ final class AppModel: ObservableObject {
         do {
             let newSnapshot = try await liquidctl.status()
             snapshot = newSnapshot
-            if pumpAutomatic, let duty = newSnapshot.pumpDuty {
-                pumpTarget = Double(duty)
-            }
             updateErrorSummary()
             failureStartedAt = nil
             didNotifyDeviceFailure = false
@@ -642,38 +649,26 @@ final class AppModel: ObservableObject {
     }
 
     private func applyManualState() {
-        let fans = fanTargets.map { min(100, max(30, Int($0.rounded()))) }
+        let base = min(100, max(30, Int((fanTargets.first ?? 50).rounded())))
+        let fans = settingsStore.value.fanDuties(base: base)
         settingsStore.value.lastPreset = nil
         settingsStore.value.manualFanDuty = fans
         Task { await performWrite { try await self.liquidctl.apply(
-            fans: self.snapshot.hasSmart ? fans : nil,
-            pump: nil
+            fans: self.snapshot.hasSmart ? fans : nil
         ) } }
     }
 
     private func restoreSavedCoolingState() async {
         let settings = settingsStore.value
         let fans: [Int]
-        let pump: Int
         if let id = settings.lastPreset, let preset = settings.presets[id] {
-            fans = Array(repeating: preset.fanDuty, count: 3)
-            pump = preset.pumpDuty
+            fans = settings.fanDuties(base: preset.fanDuty)
         } else {
             fans = settings.manualFanDuty
-            pump = settings.manualPumpDuty
         }
-        guard snapshot.hasSmart || snapshot.hasPump else { return }
-        if settings.fanCurve?.enabled != true, snapshot.hasSmart {
-            await performWrite { try await self.liquidctl.apply(fans: fans, pump: nil) }
-        }
-        if snapshot.hasPump {
-            if settings.pumpAutomatic == true {
-                let ok = await performWrite { try await self.liquidctl.setPumpAutomatic() }
-                pumpAutomatic = ok
-                if !ok { settingsStore.value.pumpAutomatic = false }
-            } else {
-                await performWrite { try await self.liquidctl.apply(fans: nil, pump: pump) }
-            }
+        guard snapshot.hasSmart else { return }
+        if settings.fanCurve?.enabled != true {
+            await performWrite { try await self.liquidctl.apply(fans: fans) }
         }
     }
 
@@ -700,7 +695,6 @@ final class AppModel: ObservableObject {
         let thresholds = settingsStore.value.thresholds
         let instant = ThermalPolicy.instantaneousSeverity(
             cpu: cpuTemperature,
-            liquid: snapshot.liquidTemperature,
             thresholds: thresholds
         )
         let now = Date()
@@ -721,7 +715,6 @@ final class AppModel: ObservableObject {
         guard severity != .normal,
               ThermalPolicy.isRecovered(
                 cpu: cpuTemperature,
-                liquid: snapshot.liquidTemperature,
                 from: severity,
                 thresholds: thresholds
               ) else {
@@ -754,41 +747,17 @@ final class AppModel: ObservableObject {
         if newSeverity == .critical,
            settingsStore.value.automaticEmergencyBoost,
            emergencyRestore == nil {
-            emergencyRestore = (
-                fans: fanTargets.map { Int($0.rounded()) },
-                pump: Int(pumpTarget.rounded()),
-                pumpAutomatic: pumpAutomatic
-            )
+            emergencyRestore = fanTargets.map { Int($0.rounded()) }
             Task { await performWrite { try await self.liquidctl.apply(
-                fans: self.snapshot.hasSmart ? [100, 100, 100] : nil,
-                pump: self.snapshot.hasPump ? 100 : nil
+                fans: self.snapshot.hasSmart ? [100, 100, 100] : nil
             ) } }
         } else if newSeverity == .normal, let restore = emergencyRestore {
             emergencyRestore = nil
-            fanTargets = restore.fans.map(Double.init)
-            pumpTarget = Double(restore.pump)
+            fanTargets = restore.map(Double.init)
             Task {
                 if self.snapshot.hasSmart {
                     await self.performWrite {
-                        try await self.liquidctl.apply(fans: restore.fans, pump: nil)
-                    }
-                }
-                if self.snapshot.hasPump {
-                    if restore.pumpAutomatic {
-                        let ok = await self.performWrite {
-                            try await self.liquidctl.setPumpAutomatic()
-                        }
-                        self.pumpAutomatic = ok
-                        if !ok {
-                            self.settingsStore.value.pumpAutomatic = false
-                            await self.performWrite {
-                                try await self.liquidctl.apply(fans: nil, pump: restore.pump)
-                            }
-                        }
-                    } else {
-                        await self.performWrite {
-                            try await self.liquidctl.apply(fans: nil, pump: restore.pump)
-                        }
+                        try await self.liquidctl.apply(fans: restore)
                     }
                 }
             }
@@ -808,13 +777,14 @@ final class AppModel: ObservableObject {
             } else {
                 // Freeze the current curve output as manual targets. Only fall back
                 // to the full-speed failsafe if that write cannot be confirmed.
-                let duties = (0..<3).map { index in
+                let duties = self.lastCurveDuties ?? (0..<3).map { index in
                     let value = self.snapshot.fanDuty[index]
                         ?? Int(self.fanTargets[index].rounded())
                     return min(100, max(30, value))
                 }
+                self.lastCurveDuties = nil
                 let ok = await performWrite {
-                    try await self.liquidctl.apply(fans: duties, pump: nil, curve: false)
+                    try await self.liquidctl.apply(fans: duties, curve: false)
                 }
                 if ok {
                     fanTargets = duties.map(Double.init)
@@ -837,6 +807,7 @@ final class AppModel: ObservableObject {
             settingsStore.value.fanCurve?.enabled = false
         }
         lastCurveDuty = nil
+        lastCurveDuties = nil
     }
 
     private func updateAutomaticControls() async {
@@ -847,18 +818,36 @@ final class AppModel: ObservableObject {
             // Device polling runs every 2–5 seconds, even at a constant target.
             if lastCurveDuty == nil || abs(duty - (lastCurveDuty ?? duty)) >= 2 ||
                 Date().timeIntervalSince(lastCurveWrite) >= 4 {
+                let duties = settingsStore.value.fanDuties(base: duty)
                 do {
-                    try await liquidctl.apply(fans: [duty, duty, duty], pump: nil, curve: true)
+                    try await liquidctl.apply(fans: duties, curve: true)
+                    if duties != lastCurveDuties {
+                        AppLogger.shared.log("curve applied base \(duty) duties \(duties)")
+                    }
                     fanTargets = Array(repeating: Double(duty), count: 3)
+                    lastCurveDuties = duties
                     lastCurveDuty = duty
                     lastCurveWrite = Date()
                 } catch {
+                    AppLogger.shared.log("curve apply failed: \(error.localizedDescription)")
                     commandError = error.localizedDescription
                     updateErrorSummary()
                 }
             }
         }
         if settingsStore.value.display?.enabled == true { await sendDisplay() }
+    }
+
+    // Re-sends compensated duties after the trim changes without waiting for the
+    // next curve tick. Explicit per-fan manual values are left untouched.
+    func applyFanTrimIfNeeded() {
+        guard snapshot.hasSmart, !busy else { return }
+        if settingsStore.value.fanCurve?.enabled == true {
+            lastCurveDuty = nil
+            Task { await updateAutomaticControls() }
+        } else if settingsStore.value.linkedFans {
+            applyManualState()
+        }
     }
 
     func applyLightingToAll(_ values: [String: LightingSettings]) {

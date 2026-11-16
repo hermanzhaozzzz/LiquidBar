@@ -40,7 +40,6 @@ struct SensorTile: View {
 
 struct TemperatureChart: View {
     let samples: [HistorySample]
-    let showsLiquid: Bool
     let showsGPU: Bool
 
     private struct Series {
@@ -50,7 +49,6 @@ struct TemperatureChart: View {
 
     private var series: [Series] {
         var result = [Series(keyPath: \.cpuTemperature, color: Theme.cpuLine)]
-        if showsLiquid { result.append(Series(keyPath: \.liquidTemperature, color: Theme.liquidLine)) }
         if showsGPU { result.append(Series(keyPath: \.gpuTemperature, color: Theme.gpuLine)) }
         return result
     }
@@ -58,7 +56,6 @@ struct TemperatureChart: View {
     private var limits: ClosedRange<Double> {
         let values = samples.flatMap {
             [$0.cpuTemperature,
-             showsLiquid ? $0.liquidTemperature : nil,
              showsGPU ? $0.gpuTemperature : nil].compactMap { $0 }
         }
         guard let minimum = values.min(), let maximum = values.max() else { return 20...80 }
@@ -165,13 +162,11 @@ struct TemperatureChart: View {
 }
 
 struct ChartLegend: View {
-    let showsLiquid: Bool
     let showsGPU: Bool
 
     var body: some View {
         HStack(spacing: 12) {
             legend("CPU", Theme.cpuLine)
-            if showsLiquid { legend(L10n.text("liquid"), Theme.liquidLine) }
             if showsGPU { legend("GPU", Theme.gpuLine) }
         }
         .font(.system(size: 9, weight: .medium))

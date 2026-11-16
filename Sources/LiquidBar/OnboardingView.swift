@@ -439,7 +439,7 @@ struct OnboardingView: View {
             case "smart": return "NZXT Smart Device V2"
             case "aura": return "ASUS AURA"
             case "ld": return "DeepCool LD-Series"
-            default: return "NZXT Kraken"
+            default: return role
             }
         }.joined(separator: " · ")
     }

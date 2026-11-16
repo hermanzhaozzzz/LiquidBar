@@ -20,15 +20,12 @@ enum PresetID: String, Codable, CaseIterable, Identifiable {
 
 struct CoolingPreset: Codable, Equatable {
     var fanDuty: Int
-    var pumpDuty: Int
     var radiatorDuty: Int?
 }
 
 struct AlertThresholds: Codable, Equatable {
     var cpuWarning: Double = 80
     var cpuCritical: Double = 90
-    var liquidWarning: Double = 45
-    var liquidCritical: Double = 50
     var triggerDelay: TimeInterval = 15
     var hysteresis: Double = 3
     var recoveryDelay: TimeInterval = 60
@@ -75,19 +72,16 @@ enum MenuBarTemperatureDisplay: String, Codable, CaseIterable, Identifiable {
 }
 
 enum MenuBarSensor: String {
-    case cpu, gpu, liquid
+    case cpu, gpu
 
     var symbol: String? {
         switch self {
         case .cpu: return "cpu"
         case .gpu: return nil
-        case .liquid: return "drop.fill"
         }
     }
 
-    var label: String {
-        self == .liquid ? L10n.text("liquid") : rawValue.uppercased()
-    }
+    var label: String { rawValue.uppercased() }
 }
 
 struct MenuBarTemperatureItem: Identifiable, Equatable {
@@ -114,7 +108,6 @@ struct MenuBarTemperatureItem: Identifiable, Equatable {
         switch sensor {
         case .cpu: (warning, critical) = (thresholds.cpuWarning, thresholds.cpuCritical)
         case .gpu: (warning, critical) = (Self.gpuWarm, Self.gpuHot)
-        case .liquid: (warning, critical) = (thresholds.liquidWarning, thresholds.liquidCritical)
         }
         level = temperature >= critical ? .critical : (temperature >= warning ? .warning : .normal)
     }
@@ -128,8 +121,6 @@ struct MenuBarTemperatureItem: Identifiable, Equatable {
 
 struct AppSettings: Codable, Equatable {
     var launchAtLogin = true
-    // Optional for backward-compatible decoding of settings written by older versions.
-    var showLiquidTemperatureInMenuBar: Bool? = false
     var menuBarTemperatureDisplay: MenuBarTemperatureDisplay? = .cpu
     var samplingProfile: SamplingProfile? = .balanced
     var setupCompleted: Bool? = false
@@ -140,16 +131,16 @@ struct AppSettings: Codable, Equatable {
     var linkedFans = false
     var fanNames = ["Fan 1", "Fan 2", "Fan 3"]
     var presets: [PresetID: CoolingPreset] = [
-        .quiet: CoolingPreset(fanDuty: 35, pumpDuty: 60, radiatorDuty: 40),
-        .daily: CoolingPreset(fanDuty: 50, pumpDuty: 70, radiatorDuty: 55),
-        .performance: CoolingPreset(fanDuty: 75, pumpDuty: 90, radiatorDuty: 80),
-        .full: CoolingPreset(fanDuty: 100, pumpDuty: 100, radiatorDuty: 100),
+        .quiet: CoolingPreset(fanDuty: 35, radiatorDuty: 40),
+        .daily: CoolingPreset(fanDuty: 50, radiatorDuty: 55),
+        .performance: CoolingPreset(fanDuty: 75, radiatorDuty: 80),
+        .full: CoolingPreset(fanDuty: 100, radiatorDuty: 100),
     ]
     var thresholds = AlertThresholds()
     var lastPreset: PresetID? = .daily
     var manualFanDuty = [50, 50, 50]
-    var manualPumpDuty = 70
-    var pumpAutomatic: Bool? = false
+    // Optional for backward-compatible decoding of settings written by older versions.
+    var fanDutyTrim: [Int]? = [0, 0, 0]
     var fanCurve: FanCurveSettings?
     var lighting: [String: LightingSettings]?
     var showLightingInPanel: Bool? = false
@@ -158,7 +149,6 @@ struct AppSettings: Codable, Equatable {
     var temporaryMotherboardControl: Bool?
 
     mutating func sanitize() {
-        showLiquidTemperatureInMenuBar = showLiquidTemperatureInMenuBar ?? false
         menuBarTemperatureDisplay = menuBarTemperatureDisplay ?? .cpu
         samplingProfile = samplingProfile ?? .balanced
         setupCompleted = setupCompleted ?? false
@@ -166,8 +156,9 @@ struct AppSettings: Codable, Equatable {
         manualFanDuty = Array((manualFanDuty + [50, 50, 50]).prefix(3)).map {
             min(100, max(30, $0))
         }
-        manualPumpDuty = min(100, max(50, manualPumpDuty))
-        pumpAutomatic = pumpAutomatic ?? false
+        fanDutyTrim = Array(((fanDutyTrim ?? []) + [0, 0, 0]).prefix(3)).map {
+            min(30, max(-30, $0))
+        }
         showLightingInPanel = showLightingInPanel ?? false
         if var curve = fanCurve { curve.sanitize(); fanCurve = curve }
         for id in PresetID.allCases {
@@ -175,27 +166,34 @@ struct AppSettings: Codable, Equatable {
             let preset = presets[id] ?? fallback
             presets[id] = CoolingPreset(
                 fanDuty: min(100, max(30, preset.fanDuty)),
-                pumpDuty: min(100, max(50, preset.pumpDuty)),
                 radiatorDuty: min(100, max(30, preset.radiatorDuty ?? fallback.radiatorDuty ?? 55))
             )
         }
     }
 
+    // Compensates a fan that runs faster than its siblings at the same duty.
+    // Full speed is never reduced: 100% stays 100% on every channel.
+    func fanDuties(base: Int) -> [Int] {
+        let duty = min(100, max(30, base))
+        guard duty < 100 else { return [100, 100, 100] }
+        let trims = Array(((fanDutyTrim ?? []) + [0, 0, 0]).prefix(3))
+        return (0..<3).map { index in
+            min(100, max(30, duty + trims[index]))
+        }
+    }
+
     static func defaultPreset(_ id: PresetID) -> CoolingPreset {
         switch id {
-        case .quiet: return CoolingPreset(fanDuty: 35, pumpDuty: 60, radiatorDuty: 40)
-        case .daily: return CoolingPreset(fanDuty: 50, pumpDuty: 70, radiatorDuty: 55)
-        case .performance: return CoolingPreset(fanDuty: 75, pumpDuty: 90, radiatorDuty: 80)
-        case .full: return CoolingPreset(fanDuty: 100, pumpDuty: 100, radiatorDuty: 100)
+        case .quiet: return CoolingPreset(fanDuty: 35, radiatorDuty: 40)
+        case .daily: return CoolingPreset(fanDuty: 50, radiatorDuty: 55)
+        case .performance: return CoolingPreset(fanDuty: 75, radiatorDuty: 80)
+        case .full: return CoolingPreset(fanDuty: 100, radiatorDuty: 100)
         }
     }
 }
 
 struct DeviceSnapshot: Codable, Equatable {
     var timestamp = Date()
-    var liquidTemperature: Double?
-    var pumpRPM: Int?
-    var pumpDuty: Int?
     var fanRPM: [Int?] = [nil, nil, nil]
     var fanDuty: [Int?] = [nil, nil, nil]
     var fanModes: [String?] = [nil, nil, nil]
@@ -209,34 +207,24 @@ struct DeviceSnapshot: Codable, Equatable {
     }
 
     var hasSmart: Bool { supports("smart", "fan_control") }
-    var hasPump: Bool { supports("kraken", "pump_control") }
-    var hasLiquidSensor: Bool { supports("kraken", "liquid_temperature") }
-    var hasCoolingControl: Bool { hasSmart || hasPump }
+    var hasCoolingControl: Bool { hasSmart }
 
     // A failed detected device keeps its diagnostic row; absent optional hardware
     // contributes no placeholder. Capability availability separately gates controls.
     var visibleDeviceRoles: [String] {
-        ["smart", "aura", "ld", "kraken"].filter { role in
+        ["smart", "aura", "ld"].filter { role in
             devices[role]?.connected == true || devices[role]?.error != nil
         }
     }
 
-    static let unavailable = DeviceSnapshot(
-        liquidTemperature: nil,
-        pumpRPM: nil,
-        pumpDuty: nil,
-        connected: false
-    )
-
+    static let unavailable = DeviceSnapshot(connected: false)
 }
 
 struct HistorySample: Codable, Identifiable, Equatable {
     var id: Date { timestamp }
     let timestamp: Date
     let cpuTemperature: Double?
-    let liquidTemperature: Double?
     let fanRPM: [Int?]
-    let pumpRPM: Int?
     // Optional so history written before GPU monitoring still decodes.
     var gpuTemperature: Double?
     var gpuFanRPM: Int?

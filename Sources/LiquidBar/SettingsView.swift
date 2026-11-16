@@ -251,15 +251,6 @@ struct GeneralSettingsView: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
             .background(Theme.surfaceMuted, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-
-            if model.snapshot.hasLiquidSensor {
-                SettingRow(title: L10n.text("showLiquidTemperatureInMenuBar")) {
-                    Toggle("", isOn: showLiquidTemperatureInMenuBarBinding)
-                        .labelsHidden()
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
-                }
-            }
         }
     }
 
@@ -284,13 +275,6 @@ struct GeneralSettingsView: View {
         Binding(
             get: { model.loginItemStatus == .enabled || model.loginItemStatus == .requiresApproval },
             set: { model.updateLaunchAtLogin(enabled: $0) }
-        )
-    }
-
-    private var showLiquidTemperatureInMenuBarBinding: Binding<Bool> {
-        Binding(
-            get: { store.value.showLiquidTemperatureInMenuBar == true },
-            set: { store.value.showLiquidTemperatureInMenuBar = $0 }
         )
     }
 
@@ -329,6 +313,21 @@ struct CoolingSettingsView: View {
                     GridRow {
                         Text(L10n.text("maximum"))
                         Stepper("\(curve.wrappedValue.maximumDuty)%", value: curve.maximumDuty, in: 30...100)
+                    }
+                }
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.ink)
+            }
+        }
+
+        if model.snapshot.hasSmart {
+            SettingsCard(title: L10n.text("fanDutyTrim"), subtitle: L10n.text("fanDutyTrimHelp")) {
+                Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 9) {
+                    ForEach(0..<3, id: \.self) { index in
+                        GridRow {
+                            Text(store.value.fanNames[index])
+                            Stepper(trimLabel(index), value: trimBinding(index), in: -30...30)
+                        }
                     }
                 }
                 .font(.system(size: 12))
@@ -391,6 +390,23 @@ struct CoolingSettingsView: View {
             get: { store.value.fanNames[index] },
             set: { store.value.fanNames[index] = $0 }
         )
+    }
+
+    private func trimBinding(_ index: Int) -> Binding<Int> {
+        Binding(
+            get: { Array(((store.value.fanDutyTrim ?? []) + [0, 0, 0]).prefix(3))[index] },
+            set: { value in
+                var trims = Array(((store.value.fanDutyTrim ?? []) + [0, 0, 0]).prefix(3))
+                trims[index] = value
+                store.value.fanDutyTrim = trims
+                model.applyFanTrimIfNeeded()
+            }
+        )
+    }
+
+    private func trimLabel(_ index: Int) -> String {
+        let value = trimBinding(index).wrappedValue
+        return value == 0 ? "0%" : String(format: "%+d%%", value)
     }
 
     private func presetBinding(_ id: PresetID) -> Binding<CoolingPreset> {
@@ -730,7 +746,7 @@ struct AlertsSettingsView: View {
             Text(L10n.text("thresholds"))
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(Theme.secondaryInk)
-            ThresholdEditor(settings: $store.value.thresholds, showLiquid: model.snapshot.hasLiquidSensor)
+            ThresholdEditor(settings: $store.value.thresholds)
             if notifications.authorizationStatus == .denied {
                 HStack(spacing: 8) {
                     Text(L10n.text("notificationDenied"))
@@ -760,7 +776,6 @@ struct AlertsSettingsView: View {
 
 private struct ThresholdEditor: View {
     @Binding var settings: AlertThresholds
-    let showLiquid: Bool
 
     var body: some View {
         Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 8) {
@@ -771,16 +786,6 @@ private struct ThresholdEditor: View {
             GridRow {
                 Text(L10n.text("cpuCritical"))
                 Stepper("\(Int(settings.cpuCritical))°C", value: $settings.cpuCritical, in: 60...95)
-            }
-            if showLiquid {
-                GridRow {
-                    Text(L10n.text("liquidWarning"))
-                    Stepper("\(Int(settings.liquidWarning))°C", value: $settings.liquidWarning, in: 30...59)
-                }
-                GridRow {
-                    Text(L10n.text("liquidCritical"))
-                    Stepper("\(Int(settings.liquidCritical))°C", value: $settings.liquidCritical, in: 35...60)
-                }
             }
         }
         .font(.system(size: 12))
@@ -845,7 +850,7 @@ struct DiagnosticsSettingsView: View {
         case "smart": return "NZXT Smart Device V2"
         case "aura": return "ASUS AURA"
         case "ld": return "DeepCool LD-Series"
-        default: return "NZXT Kraken"
+        default: return role
         }
     }
 }

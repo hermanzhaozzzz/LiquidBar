@@ -3,15 +3,13 @@
 [简体中文](README.zh-CN.md)
 
 LiquidBar is a native macOS menu-bar monitor and controller for individually
-detected cooling, lighting, and numeric-display devices. A Kraken is not
-required to use a Smart Device V2.
+detected cooling, lighting, and numeric-display devices.
 
 ## Device interfaces
 
 | Interface | Available functions | Limits |
 | --- | --- | --- |
 | NZXT Smart Device V2 (`1e71:2006`) | Three fan channels, RPM/duty, presets, CPU temperature curve, HUE2 lighting | Splitters share a channel. A spinning fan can lack tach feedback. Lighting needs compatible accessories on the RGB ports. |
-| NZXT Kraken X53/X63/X73 (`1e71:2007`) | Coolant temperature and pump control | Optional; absence does not block other devices. |
 | ASUS AURA USB (`0b05:18f3`, `1939`, `19af`) | Fixed color, brightness-scaled color, off, breathing, rainbow | `18f3` uses configuration-derived mainboard/ARGB channels. Other models use liquidctl, whose dynamic/off commands may affect all channels. Animation phase is not guaranteed to match NZXT. |
 | DeepCool LD-Series (`3633:000a`) | CPU temperature, utilization and power; °C/°F | Numeric fields, not images/GIFs. Requires valid telemetry and ongoing updates. The tested unit goes dark after updates stop; this is its timeout behavior, not a screen power-off command. |
 | AMD GPU IORegistry `PerformanceStatistics` | GPU temperature, one aggregate fan RPM/driver-reported percentage, power and temperature history | Read-only; tested with the Sapphire NITRO+ RX 5700 XT SE. Missing metrics stay unavailable and valid zero readings remain zero. No GPU fan-speed writes or per-physical-fan readings. |
@@ -19,24 +17,22 @@ required to use a Smart Device V2.
 
 These are implemented interfaces, not universal hardware validation. The current
 development machine is a Ryzen 9 3900X / ASUS TUF Gaming X570-PLUS Hackintosh
-with NCT6798D. Three-pin pump control requires the motherboard's DC configuration;
-a duty write alone does not prove physical speed changed. LiquidBar does not
-change the BIOS PWM/DC mode.
+with NCT6798D. LiquidBar does not change the BIOS PWM/DC mode.
 
 ## Operation
 
 - In Settings, choose CPU, GPU, or CPU + GPU for the menu-bar temperatures.
-  Older settings keep CPU-only display. Missing/stale GPU data shows `GPU --°`;
-  the optional coolant display remains separate. This display choice does not
-  change fan targets, temperature curves, or CPU/coolant alert rules.
+  Older settings keep CPU-only display. Missing/stale GPU data shows `GPU --°`.
+  This display choice does not change fan targets, temperature curves, or CPU
+  alert rules.
 - Menu-bar temperatures use CPU/graphics-card icons and independent sensor colors.
   Normal values are teal, warm values orange and hot values red; unavailable values
-  are neutral. CPU/coolant colors use their configured thresholds. GPU colors use
+  are neutral. CPU colors use their configured thresholds. GPU colors use
   70°C/85°C as display references only, without adding GPU alerts or fan control.
   Both light and dark appearances have separate palettes.
 
 - CPU sampling and 24-hour history are independent of USB and motherboard
-  authorization. CPU data is never substituted for missing coolant temperature.
+  authorization.
 - Settings → General → Update frequency offers Smooth, Balanced (default) and
   Eco: CPU/GPU telemetry every 1, 2 or 4 seconds; USB devices every 1/2/3 seconds
   while the panel is open and 3/5/6 seconds while it is closed. History remains
@@ -51,10 +47,9 @@ change the BIOS PWM/DC mode.
   as an autonomous curve.
 - Each controllable cooling row shows its current mode. Dragging a slider switches
   that channel to manual. The radiator switch restores motherboard automatic
-  control; the Kraken pump switch uses a hardware coolant-temperature curve. The
-  three NZXT channels share the software CPU curve, so their auto switch is
-  group-level. GPU fans stay monitoring-only because macOS has no verified
-  restorable write interface.
+  control. The three NZXT channels share the software CPU curve, so their auto
+  switch is group-level. GPU fans stay monitoring-only because macOS has no
+  verified restorable write interface.
 - An armed Smart curve renews a 15-second helper lease. Lost updates, parent EOF
   or normal termination trigger a best-effort full-speed request on all three
   channels. Explicitly switching the curve off freezes the current curve duty as
@@ -73,11 +68,11 @@ change the BIOS PWM/DC mode.
 - Motherboard fans remain under existing firmware control by default. The main
   panel has a separate Radiator Fan slider for a confirmed CPU_FAN header
   (30–100%), with measured RPM/duty, automatic/manual state and a button to
-  restore motherboard automatic control. Confirming the CPU header does not enable pump
-  control. The driver can authorize access for the worker-process lifetime.
+  restore motherboard automatic control. Confirming the CPU header does not enable
+  AIO_PUMP control. The driver can authorize access for the worker-process lifetime.
   Presets include the verified CPU_FAN radiator target; the software Smart
-  temperature curve still covers only the NZXT fans. The Kraken pump is not
-  changed by presets.
+  temperature curve still covers only the NZXT fans. AIO_PUMP is monitoring-only
+  in the panel.
 - An independent worker attempts to restore only the motherboard channels it
   overrides after app exit, lost heartbeat or pipe closure. Restoration failures
   are reported. This cannot cover kernel crashes, power loss or SIGKILL of the
@@ -129,7 +124,8 @@ For development, `./scripts/install_app.sh` copies `dist/LiquidBar.app` to
 A dedicated LaunchDaemon can authorize the radiator slider across app and computer
 restarts, without another “Until Process Terminate” prompt. Initial installation
 requires administrator access. This build permits only the verified CPU_FAN index 1
-on NCT6798D `0xD42B` with driver 0.7.2; it does not control the pump or chipset fan.
+on NCT6798D `0xD42B` with driver 0.7.2; it does not control AIO_PUMP or the chipset fan.
+AIO_PUMP RPM is monitoring-only in the panel.
 It is not a generic motherboard service for unverified header mappings.
 
 Authorization covers the current login account: other programs under the same UID
@@ -208,6 +204,17 @@ A spinning fan without tach feedback requires one explicitly selected channel
 and `--observe-missing-tach`; duty readback is not proof of speed change. RGB
 color, display content, header mapping and sleep/wake need separate physical
 checks. Mock tests and successful builds do not replace those checks.
+
+### Pump control notes
+
+The DeepCool LS520 WH pump on the development machine is a **3-pin, fixed-speed**
+unit (3100 RPM ±10%). The ASUS TUF X570-PLUS manual lists AIO_PUMP as **Full Speed**
+by default and links CPU_OPT to CPU_FAN. A BIOS AIO_PUMP curve at 80–100% changes
+only the duty readback, not the pump RPM; 50–60% makes the pump hunt between roughly
+230 and 3600 RPM. LiquidBar monitors pump RPM read-only and the persistent service
+controls CPU_FAN only. Keep the pump on **AIO_PUMP at Full Speed**, and use
+**CPU_FAN in PWM mode** for the 4-pin radiator fans (35–40% on the panel slider).
+Measured data and sources: [docs/pump-control-notes.md](docs/pump-control-notes.md).
 
 ## License
 

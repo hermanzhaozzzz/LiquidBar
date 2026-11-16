@@ -22,7 +22,7 @@ enum Theme {
     static let hot = dynamic(light: 0xA83224, dark: 0xF0806A)
 
     static let cpuLine = dynamic(light: 0xC2603F, dark: 0xE08A6B)
-    static let liquidLine = dynamic(light: 0x5F87A0, dark: 0x8FB6CC)
+    static let pumpLine = dynamic(light: 0x5F87A0, dark: 0x8FB6CC)
     static let gpuLine = dynamic(light: 0x8C7A3F, dark: 0xC9B775)
 
     static let shadow = Color.black.opacity(0.05)
@@ -58,7 +58,6 @@ enum Theme {
     static func lineColor(for sensor: MenuBarSensor) -> Color {
         switch sensor {
         case .cpu: return cpuLine
-        case .liquid: return liquidLine
         case .gpu: return gpuLine
         }
     }

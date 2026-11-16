@@ -61,8 +61,8 @@ func oldHistoryLoadsAndNewHistoryIncludesGPU() throws {
     #expect(old.cpuTemperature == 60)
     #expect(old.gpuTemperature == nil)
     #expect(old.gpuFanRPM == nil)
-    let new = HistorySample(timestamp: Date(), cpuTemperature: nil, liquidTemperature: nil,
-                            fanRPM: [nil, nil, nil], pumpRPM: nil, gpuTemperature: 52, gpuFanRPM: 0)
+    let new = HistorySample(timestamp: Date(), cpuTemperature: nil,
+                            fanRPM: [nil, nil, nil], gpuTemperature: 52, gpuFanRPM: 0)
     let roundTrip = try JSONDecoder().decode(HistorySample.self, from: JSONEncoder().encode(new))
     #expect(roundTrip.gpuTemperature == 52)
     #expect(roundTrip.gpuFanRPM == 0)

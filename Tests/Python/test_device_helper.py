@@ -94,12 +94,10 @@ class DeviceTests(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
 
-    def test_missing_kraken_does_not_hide_fans_or_repeat_initialization(self):
+    def test_status_does_not_repeat_initialization(self):
         for _ in range(3):
             result = self.m.status()
             self.assertEqual(result["fan_rpm"], [1001, 1002, 1003])
-            self.assertIsNone(result["liquid_temperature"])
-            self.assertFalse(result["devices"]["kraken"]["connected"])
         self.assertEqual(self.smart.calls.count("initialize"), 1)
         self.assertEqual(self.smart.calls.count("connect"), 1)
         self.assertNotIn("initialize", self.aura.calls)
@@ -116,10 +114,9 @@ class DeviceTests(unittest.TestCase):
         metadata = self.m.status()["devices"]["smart"]["metadata"]
         self.assertEqual(metadata["LED 1 accessory 2"], "HUE2 LED Strip")
 
-    def test_missing_kraken_apply_is_not_partial_failure(self):
-        result = self.m.apply([40, 50, 60], 90)
+    def test_apply_writes_all_fans(self):
+        result = self.m.apply([40, 50, 60])
         self.assertTrue(result["applied"])
-        self.assertEqual(result["skipped"], ["kraken"])
         self.assertEqual(self.smart.calls.count("initialize"), 1)
         self.assertIn(("fan3", 60), self.smart.calls)
 

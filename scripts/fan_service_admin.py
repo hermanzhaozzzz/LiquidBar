@@ -173,8 +173,12 @@ def verify_package(package, gui):
 
 def login_uid():
     console = os.stat('/dev/console').st_uid
-    requested = int(os.environ.get('SUDO_UID', str(console)))
-    if console < 501 or requested != console:
+    # `do shell script ... with administrator privileges` reports SUDO_UID=0,
+    # while a normal sudo from the console user reports the invoking UID.
+    requested = os.environ.get('SUDO_UID', '')
+    if requested.isdigit() and int(requested) not in (0, console):
+        raise RuntimeError('Install from the currently logged-in user account with sudo.')
+    if console < 501:
         raise RuntimeError('Install from the currently logged-in user account with sudo.')
     return console
 

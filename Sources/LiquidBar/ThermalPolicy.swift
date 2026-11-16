@@ -3,15 +3,12 @@ import Foundation
 struct ThermalPolicy {
     static func instantaneousSeverity(
         cpu: Double?,
-        liquid: Double?,
         thresholds: AlertThresholds
     ) -> AlertSeverity {
-        if (cpu.map { $0 >= thresholds.cpuCritical } ?? false) ||
-            (liquid.map { $0 >= thresholds.liquidCritical } ?? false) {
+        if cpu.map({ $0 >= thresholds.cpuCritical }) ?? false {
             return .critical
         }
-        if (cpu.map { $0 >= thresholds.cpuWarning } ?? false) ||
-            (liquid.map { $0 >= thresholds.liquidWarning } ?? false) {
+        if cpu.map({ $0 >= thresholds.cpuWarning }) ?? false {
             return .warning
         }
         return .normal
@@ -19,7 +16,6 @@ struct ThermalPolicy {
 
     static func isRecovered(
         cpu: Double?,
-        liquid: Double?,
         from severity: AlertSeverity,
         thresholds: AlertThresholds
     ) -> Bool {
@@ -27,11 +23,9 @@ struct ThermalPolicy {
         case .normal:
             return true
         case .warning:
-            return (cpu.map { $0 < thresholds.cpuWarning - thresholds.hysteresis } ?? true) &&
-                (liquid.map { $0 < thresholds.liquidWarning - thresholds.hysteresis } ?? true)
+            return cpu.map { $0 < thresholds.cpuWarning - thresholds.hysteresis } ?? true
         case .critical:
-            return (cpu.map { $0 < thresholds.cpuCritical - thresholds.hysteresis } ?? true) &&
-                (liquid.map { $0 < thresholds.liquidCritical - thresholds.hysteresis } ?? true)
+            return cpu.map { $0 < thresholds.cpuCritical - thresholds.hysteresis } ?? true
         }
     }
 }

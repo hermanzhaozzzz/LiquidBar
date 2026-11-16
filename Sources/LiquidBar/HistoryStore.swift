@@ -19,9 +19,7 @@ final class HistoryStore: ObservableObject {
         let sample = HistorySample(
             timestamp: Date(),
             cpuTemperature: cpuTemperature,
-            liquidTemperature: snapshot.liquidTemperature,
             fanRPM: snapshot.fanRPM,
-            pumpRPM: snapshot.pumpRPM,
             gpuTemperature: gpu?.temperature,
             gpuFanRPM: gpu?.fanRPM
         )

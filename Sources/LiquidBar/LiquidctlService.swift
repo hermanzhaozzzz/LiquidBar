@@ -32,9 +32,6 @@ struct HelperData: Decodable {
     let devices: [String: DeviceCapability]?
     let errors: [String: String]?
     let applied: Bool?
-    let liquidTemperature: Double?
-    let pumpRPM: Int?
-    let pumpDuty: Int?
     let fanRPM: [Int?]?
     let fanDuty: [Int?]?
     let fanModes: [String?]?
@@ -42,9 +39,6 @@ struct HelperData: Decodable {
 
     enum CodingKeys: String, CodingKey {
         case devices, errors, applied
-        case liquidTemperature = "liquid_temperature"
-        case pumpRPM = "pump_rpm"
-        case pumpDuty = "pump_duty"
         case fanRPM = "fan_rpm"
         case fanDuty = "fan_duty"
         case fanModes = "fan_modes"
@@ -57,9 +51,6 @@ struct HelperData: Decodable {
         devices = try? c.decode([String: DeviceCapability].self, forKey: .devices)
         errors = try c.decodeIfPresent([String: String].self, forKey: .errors)
         applied = try c.decodeIfPresent(Bool.self, forKey: .applied)
-        liquidTemperature = try c.decodeIfPresent(Double.self, forKey: .liquidTemperature)
-        pumpRPM = try c.decodeIfPresent(Int.self, forKey: .pumpRPM)
-        pumpDuty = try c.decodeIfPresent(Int.self, forKey: .pumpDuty)
         fanRPM = try c.decodeIfPresent([Int?].self, forKey: .fanRPM)
         fanDuty = try c.decodeIfPresent([Int?].self, forKey: .fanDuty)
         fanModes = try c.decodeIfPresent([String?].self, forKey: .fanModes)
@@ -98,9 +89,6 @@ actor LiquidctlService {
         }
         return DeviceSnapshot(
             timestamp: Date(),
-            liquidTemperature: data.liquidTemperature,
-            pumpRPM: data.pumpRPM,
-            pumpDuty: data.pumpDuty,
             fanRPM: normalized(data.fanRPM),
             fanDuty: normalized(data.fanDuty),
             fanModes: normalized(data.fanModes),
@@ -119,21 +107,9 @@ actor LiquidctlService {
         curveMayBeArmed = false
     }
 
-    func setPump(duty: Int) throws {
-        _ = try request([
-            "action": "set", "device": "kraken", "channel": "pump",
-            "duty": min(100, max(50, duty)),
-        ])
-    }
-
-    func setPumpAutomatic() throws {
-        _ = try request(["action": "pump_auto"])
-    }
-
-    func apply(fans: [Int]?, pump: Int?, curve: Bool = false) throws {
+    func apply(fans: [Int]?, curve: Bool = false) throws {
         var payload: [String: Any] = ["action": "apply", "curve": curve]
         if let fans { payload["fans"] = fans.map { min(100, max(30, $0)) } }
-        if let pump { payload["pump"] = min(100, max(50, pump)) }
         _ = try request(payload)
         if fans != nil { curveMayBeArmed = curve }
     }
