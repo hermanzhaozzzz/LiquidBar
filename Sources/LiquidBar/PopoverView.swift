@@ -247,8 +247,14 @@ struct PopoverView: View {
 
     private var motherboardCard: some View {
         VStack(alignment: .leading, spacing: 6) {
-            deviceHeader(symbol: "cpu", title: L10n.text("motherboardFan")) {
-                radiatorHeaderControl
+            VStack(alignment: .leading, spacing: 1) {
+                deviceHeader(symbol: "cpu", title: "ASUS TUF Gaming X570-PLUS") {
+                    radiatorHeaderControl
+                }
+                Text("DeepCool LS520 WH")
+                    .font(.system(size: 9))
+                    .foregroundStyle(Theme.secondaryInk)
+                    .padding(.leading, 20)
             }
             FanControlRow(
                 name: L10n.text("radiatorFan"),
@@ -270,19 +276,20 @@ struct PopoverView: View {
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(Theme.ink)
                         .lineLimit(1)
-                    Pill(text: L10n.text("monitorOnlyShort"), color: Theme.secondaryInk)
                     Spacer(minLength: 6)
-                    Text(model.aioPumpRPM.map { "\($0) RPM" } ?? "-- RPM")
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(Theme.secondaryInk)
-                    if let duty = model.aioPumpDuty {
-                        Text("· \(duty)%")
-                            .font(.system(size: 9, design: .monospaced))
-                            .foregroundStyle(Theme.tertiaryInk)
-                    }
-                    if let automatic = model.aioPumpAutomatic {
-                        Pill(text: L10n.text(automatic ? "automatic" : "manual"),
-                             color: automatic ? Theme.cool : Theme.accent)
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Text(model.aioPumpRPM.map { "\($0) RPM" } ?? "-- RPM")
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(Theme.secondaryInk)
+                        if let duty = model.aioPumpDuty {
+                            Text("· \(duty)%")
+                                .font(.system(size: 9, design: .monospaced))
+                                .foregroundStyle(Theme.tertiaryInk)
+                        }
+                        if let automatic = model.aioPumpAutomatic {
+                            Pill(text: L10n.text(automatic ? "automatic" : "manual"),
+                                 color: automatic ? Theme.cool : Theme.accent)
+                        }
                     }
                 }
                 .padding(.top, 1)
@@ -360,24 +367,32 @@ struct PopoverView: View {
     private func gpuCard(_ gpu: GPUReading) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             deviceHeader(symbol: "rectangle.on.rectangle", title: gpu.name, tint: Theme.gpuLine) {
-                Pill(text: L10n.text("monitorOnly"), color: Theme.gpuLine)
-                    .help(L10n.text("gpuMonitorOnly"))
+                EmptyView()
             }
-            HStack(spacing: 12) {
-                Text(temperature(gpu.temperature) + " °C")
-                    .foregroundStyle(Theme.gpuLine)
-                Text((gpu.fanRPM.map(String.init) ?? "--") + " RPM")
-                    .foregroundStyle(Theme.secondaryInk)
-                Text(gpu.fanPercent.map { String(format: "%.0f%%", $0) } ?? "--%")
-                    .foregroundStyle(Theme.secondaryInk)
-                    .help(L10n.text("gpuPercentHelp"))
-                if let power = gpu.powerWatts {
-                    Text(String(format: "%.0f W", power))
-                        .foregroundStyle(Theme.tertiaryInk)
+            .help(L10n.text("gpuMonitorOnly"))
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    Text(temperature(gpu.temperature) + " °C")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(Theme.gpuLine)
+                    if let power = gpu.powerWatts {
+                        Text(String(format: "%.0f W", power))
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(Theme.tertiaryInk)
+                    }
                 }
-                Spacer()
+                Spacer(minLength: 6)
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Text((gpu.fanRPM.map(String.init) ?? "--") + " RPM")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(Theme.secondaryInk)
+                    Text(gpu.fanPercent.map { String(format: "· %.0f%%", $0) } ?? "· --%")
+                        .font(.system(size: 9, design: .monospaced))
+                        .foregroundStyle(Theme.tertiaryInk)
+                        .help(L10n.text("gpuPercentHelp"))
+                    Pill(text: L10n.text("automatic"), color: Theme.cool)
+                }
             }
-            .font(.system(size: 10, design: .monospaced))
         }
         .cardSurface(padding: 11)
     }

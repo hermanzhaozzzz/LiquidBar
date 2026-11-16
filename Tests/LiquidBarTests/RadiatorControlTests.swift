@@ -10,7 +10,8 @@ import Testing
                 let status = FanControlStatus(cpuIndex: 1, chipID: 54315, driverVersion: "0.7.2",
                                               rpm: 1400, duty: 53, automatic: automatic, temperature: 60,
                                               controlledByThisConnection: false, lastReason: reason, error: error)
-                #expect((AppModel.radiatorControlReason(for: status) != nil) == (automatic && error == nil))
+                // Startup is already shown by the automatic control, so it gets no recovery label.
+                #expect((AppModel.radiatorControlReason(for: status) != nil) == (reason != "startup" && automatic && error == nil))
             }
         }
     }

@@ -957,7 +957,7 @@ final class AppModel: ObservableObject {
         // A recovery label is a claim about readback, not just the attempted action.
         guard let status, status.automatic, status.error == nil else { return nil }
         let reason = status.lastReason
-        let keys = ["startup": "fanReasonStartup", "client_disconnected": "fanReasonDisconnected",
+        let keys = ["client_disconnected": "fanReasonDisconnected",
                     "lease_timeout": "fanReasonTimeout", "overheat": "fanReasonHot", "sleep": "fanReasonSleep", "wake": "fanReasonWake",
                     "automatic_control_recovered": "fanReasonRecovered",
                     "invalid_temperature": "fanReasonTelemetry", "invalid_or_hot_temperature": "fanReasonTelemetry",
