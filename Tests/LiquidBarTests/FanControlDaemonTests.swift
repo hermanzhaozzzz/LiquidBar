@@ -12,6 +12,7 @@ private func daemonPolicy(cpuIndex: Int = 1, guiRequirement: String? = nil,
 
 private final class FakeCPUFan: CPUFanBackend {
     var sample = CPUFanSample(rpm: 1400, duty: 53, automatic: true, temperature: 60)
+    var temperature = 60.0
     var writes: [Int] = []
     var restores = 0
     var failSet = false
@@ -24,7 +25,7 @@ private final class FakeCPUFan: CPUFanBackend {
     }
     func set(percent: Int) throws {
         writes.append(percent)
-        if !ignoreSet { sample = CPUFanSample(rpm: percent * 30, duty: percent, automatic: false, temperature: 60) }
+        if !ignoreSet { sample = CPUFanSample(rpm: percent * 30, duty: percent, automatic: false, temperature: temperature) }
         if failSet { throw FanControlError("injected partial write") }
     }
     func restoreAutomatic() throws {
@@ -32,6 +33,37 @@ private final class FakeCPUFan: CPUFanBackend {
         if failRestore { throw FanControlError("injected restore failure") }
         sample = CPUFanSample(rpm: 1400, duty: 53, automatic: true, temperature: sample.temperature)
     }
+}
+
+@Test func daemonAcceptsOnlyFullSpeedWhenHot() throws {
+    let backend = FakeCPUFan()
+    let core = FanControlCore(configuration: daemonPolicy(), backend: backend, clock: { 100 }, log: { _, _, _, _ in })
+    try core.start()
+    let owner = UUID()
+    backend.temperature = 82
+    backend.sample = CPUFanSample(rpm: 1400, duty: 53, automatic: true, temperature: 82)
+    #expect(throws: Error.self) { try core.setCPU(client: owner, percent: 99) }
+    #expect(backend.writes.isEmpty && backend.sample.automatic)
+    let full = try core.setCPU(client: owner, percent: 100)
+    #expect(full.duty == 100 && !full.automatic)
+    core.tick()
+    #expect(!backend.sample.automatic && core.owner == owner)
+    // Losing the temperature or the fan still returns control to the BIOS.
+    backend.sample = CPUFanSample(rpm: 3000, duty: 100, automatic: false, temperature: nil)
+    core.tick()
+    #expect(backend.sample.automatic && core.owner == nil)
+
+    // An earlier 100% must not keep an unconfirmed lower duty alive when hot.
+    backend.temperature = 60
+    backend.sample = CPUFanSample(rpm: 1400, duty: 53, automatic: true, temperature: 60)
+    _ = try core.setCPU(client: owner, percent: 100)
+    backend.failSet = true
+    backend.failRestore = true
+    #expect(throws: Error.self) { try core.setCPU(client: owner, percent: 40) }
+    backend.failRestore = false
+    backend.sample = CPUFanSample(rpm: 1200, duty: 40, automatic: false, temperature: 80)
+    core.tick()
+    #expect(backend.sample.automatic && core.owner == nil)
 }
 
 @Test func daemonTrustRejectsBroadRequirementsAndUnverifiedHeaders() throws {

@@ -62,7 +62,8 @@ with NCT6798D. LiquidBar does not change the BIOS PWM/DC mode.
   the left, all lighting color groups on the right. Changes apply automatically.
   The right column starts with an **All lighting** card that applies color,
   effect and brightness to every group; each group can then be adjusted
-  separately. A group with a single channel does not offer “All channels”.
+  separately. Selecting a channel shows its saved settings and writes nothing until
+  you change them. A group with a single channel does not offer “All channels”.
   The cooler ARGB and the GPU ARGB input share the motherboard's 5 V ARGB
   header; the **Cooler + GPU lighting** group writes that channel. Do not
   connect standard ARGB to a proprietary NZXT lighting connector.
@@ -71,12 +72,16 @@ with NCT6798D. LiquidBar does not change the BIOS PWM/DC mode.
   (30–100%), with measured RPM/duty, automatic/manual state and a button to
   restore motherboard automatic control. Confirming the CPU header does not enable
   AIO_PUMP control. The driver can authorize access for the worker-process lifetime.
-  Presets include the verified CPU_FAN radiator target; the software Smart
+  Presets include the verified CPU_FAN radiator target. After a restart or wake the
+  motherboard keeps the radiator, and a preset is highlighted only while the
+  radiator matches it. With the persistent fan service, a CPU at 75°C or above
+  accepts and keeps only 100%; lower manual values return to motherboard control.
+  The software Smart
   temperature curve still covers only the NZXT fans. AIO_PUMP is monitoring-only
   in the panel.
 - An independent worker attempts to restore only the motherboard channels it
   overrides after app exit, lost heartbeat or pipe closure. Restoration failures
-  are reported. This cannot cover kernel crashes, power loss or SIGKILL of the
+  are reported, and quitting then asks for confirmation. This cannot cover kernel crashes, power loss or SIGKILL of the
   worker itself.
 - Chinese/English UI, login startup, wake recovery and optional thermal alerts
   are available. There is no telemetry or automatic network access.

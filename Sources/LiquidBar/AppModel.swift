@@ -106,7 +106,14 @@ final class AppModel: ObservableObject {
     private var candidateSeverity: AlertSeverity = .normal
     private var candidateStartedAt = Date()
     private var recoveryStartedAt: Date?
-    private var emergencyRestore: [Int]?
+    private var emergencyBoostActive = false
+    // A poll that started before a radiator command must not overwrite its target.
+    private var radiatorCommandGeneration = 0
+    // Set while a slider holds a value that has not been applied yet.
+    private var radiatorTargetEdited = false
+    private var fanTargetsEdited = false
+    private var trimTask: Task<Void, Never>?
+    private var lightingTask: Task<Bool, Never>?
     private var lastHistoryAt = Date.distantPast
     private var started = false
 
@@ -135,6 +142,7 @@ final class AppModel: ObservableObject {
         motherboardTask?.cancel()
         deviceTask?.cancel()
         pumpTask?.cancel()
+        trimTask?.cancel()
     }
 
     var menuBarText: String {
@@ -333,6 +341,10 @@ final class AppModel: ObservableObject {
 
     func setPopoverOpen(_ open: Bool) {
         popoverOpen = open
+        if open {
+            radiatorTargetEdited = false
+            fanTargetsEdited = false
+        }
         if open { startPumpMonitoring() } else { stopPumpMonitoring() }
     }
 
@@ -408,8 +420,25 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func editFanTarget(index: Int, value: Double) {
+        fanTargetsEdited = true
+        if settingsStore.value.linkedFans {
+            fanTargets = Array(repeating: value, count: 3)
+        } else {
+            fanTargets[index] = value
+        }
+    }
+
+    func editRadiatorTarget(_ value: Double) {
+        guard value != motherboardCPUTarget else { return }
+        radiatorTargetEdited = true
+        motherboardCPUTarget = value
+    }
+
     func applyFan(index: Int) {
+        fanTargetsEdited = false
         guard fanTargets.indices.contains(index), snapshot.hasSmart, !busy else { return }
+        emergencyBoostActive = false
         let wasCurve = settingsStore.value.fanCurve?.enabled == true
         let frozenDuties = lastCurveDuties ?? (0..<3).map { channel in
             min(100, max(30, snapshot.fanDuty[channel] ?? Int(fanTargets[channel].rounded())))
@@ -420,45 +449,61 @@ final class AppModel: ObservableObject {
             applyManualState()
             return
         }
+        let duty = min(100, max(30, Int(fanTargets[index].rounded())))
         if wasCurve {
             fanTargets = frozenDuties.map(Double.init)
         }
-        let duty = Int(fanTargets[index].rounded())
-        fanTargets[index] = Double(min(100, max(30, duty)))
+        fanTargets[index] = Double(duty)
+        let duties = fanTargets.map { Int($0.rounded()) }
         settingsStore.value.lastPreset = nil
-        settingsStore.value.manualFanDuty = fanTargets.map { Int($0.rounded()) }
+        settingsStore.value.manualFanDuty = duties
         Task {
-            // Freeze the compensated curve output as manual targets instead of
-            // the helper's full-speed override, then move only the dragged channel.
-            if wasCurve {
-                await performWrite {
-                    try await self.liquidctl.apply(fans: frozenDuties, curve: false)
-                }
+            await performWrite {
+                // Leaving the curve freezes the other channels at its compensated
+                // output in the same write, without the helper's full-speed override.
+                if wasCurve { try await self.liquidctl.apply(fans: duties, curve: false) }
+                else { try await self.liquidctl.setFan(index: index + 1, duty: duty) }
             }
-            await performWrite { try await self.liquidctl.setFan(index: index + 1, duty: duty) }
         }
     }
 
     func applyPreset(_ id: PresetID) {
-        guard let preset = settingsStore.value.presets[id], !busy else { return }
+        guard let preset = settingsStore.value.presets[id], !busy, !motherboardBusy else { return }
         let duties = settingsStore.value.fanDuties(base: preset.fanDuty)
         disableCurve()
+        emergencyBoostActive = false
+        fanTargetsEdited = false
         fanTargets = Array(repeating: Double(preset.fanDuty), count: 3)
-        if let radiator = preset.radiatorDuty {
-            motherboardCPUTarget = Double(min(100, max(30, radiator)))
-        }
         settingsStore.value.lastPreset = id
         settingsStore.value.manualFanDuty = duties
-        Task {
-            if self.snapshot.hasSmart {
-                await performWrite {
-                    try await self.liquidctl.apply(fans: duties)
+        // USB and motherboard writes are independent: a slow USB write must not
+        // delay the radiator, and telemetry must not replace the chosen duty.
+        if snapshot.hasSmart {
+            Task { await performWrite { try await self.liquidctl.apply(fans: duties) } }
+        }
+        if radiatorMappingConfirmed {
+            let radiator = min(100, max(30, preset.radiatorDuty ?? 55))
+            Task {
+                if usesTemporaryMotherboardControl && !motherboardInitialized {
+                    await prepareRadiatorControl()
                 }
-            }
-            if self.radiatorMappingConfirmed {
-                await self.applyMotherboard(.cpu)
+                await writeMotherboard(.cpu, target: Double(radiator), keepsPreset: true)
             }
         }
+    }
+
+    var canApplyPreset: Bool {
+        !busy && !motherboardBusy && (snapshot.hasSmart || canControlRadiator)
+    }
+
+    // A highlighted preset is a claim about both targets. The radiator returns to
+    // BIOS control after a restart, wake or thermal fallback, so check its readback.
+    func isPresetActive(_ id: PresetID) -> Bool {
+        guard settingsStore.value.lastPreset == id else { return false }
+        guard radiatorMappingConfirmed, radiatorAutomaticOverride != false else { return true }
+        let target = settingsStore.value.presets[id]?.radiatorDuty ?? 55
+        guard let fan = radiatorFan else { return false }
+        return !fan.automatic && abs(fan.duty - target) <= 1
     }
 
     func identifyFan(_ index: Int) {
@@ -668,6 +713,7 @@ final class AppModel: ObservableObject {
         }
         guard snapshot.hasSmart else { return }
         if settings.fanCurve?.enabled != true {
+            if settings.manualFanDuty != fans { settingsStore.value.manualFanDuty = fans }
             await performWrite { try await self.liquidctl.apply(fans: fans) }
         }
     }
@@ -723,14 +769,14 @@ final class AppModel: ObservableObject {
         }
 
         if recoveryStartedAt == nil { recoveryStartedAt = now }
-        let required = emergencyRestore == nil ? thresholds.triggerDelay : thresholds.recoveryDelay
+        let required = emergencyBoostActive ? thresholds.recoveryDelay : thresholds.triggerDelay
         if let recoveryStartedAt, now.timeIntervalSince(recoveryStartedAt) >= required {
             transition(to: instant)
             self.recoveryStartedAt = nil
         }
     }
 
-    private func transition(to newSeverity: AlertSeverity) {
+    func transition(to newSeverity: AlertSeverity) {
         let old = severity
         severity = newSeverity
         guard newSeverity != old else { return }
@@ -746,14 +792,18 @@ final class AppModel: ObservableObject {
 
         if newSeverity == .critical,
            settingsStore.value.automaticEmergencyBoost,
-           emergencyRestore == nil {
-            emergencyRestore = fanTargets.map { Int($0.rounded()) }
+           !emergencyBoostActive,
+           // An active curve already requests full speed while severity is critical.
+           settingsStore.value.fanCurve?.enabled != true {
+            emergencyBoostActive = true
             Task { await performWrite { try await self.liquidctl.apply(
                 fans: self.snapshot.hasSmart ? [100, 100, 100] : nil
             ) } }
-        } else if newSeverity == .normal, let restore = emergencyRestore {
-            emergencyRestore = nil
-            fanTargets = restore.map(Double.init)
+        } else if newSeverity == .normal, emergencyBoostActive {
+            // Any later user command cleared the flag, so this never replaces a
+            // newer choice. The saved duties already include per-fan compensation.
+            emergencyBoostActive = false
+            let restore = settingsStore.value.manualFanDuty
             Task {
                 if self.snapshot.hasSmart {
                     await self.performWrite {
@@ -767,6 +817,7 @@ final class AppModel: ObservableObject {
     func setCurveEnabled(_ enabled: Bool) {
         var curve = settingsStore.value.fanCurve ?? FanCurveSettings()
         curve.enabled = enabled
+        emergencyBoostActive = false
         settingsStore.value.fanCurve = curve
         objectWillChange.send()
         lastCurveDuty = nil
@@ -824,7 +875,9 @@ final class AppModel: ObservableObject {
                     if duties != lastCurveDuties {
                         AppLogger.shared.log("curve applied base \(duty) duties \(duties)")
                     }
-                    fanTargets = Array(repeating: Double(duty), count: 3)
+                    // The user may have left curve mode while this write was pending.
+                    guard settingsStore.value.fanCurve?.enabled == true else { return }
+                    if !fanTargetsEdited { fanTargets = Array(repeating: Double(duty), count: 3) }
                     lastCurveDuties = duties
                     lastCurveDuty = duty
                     lastCurveWrite = Date()
@@ -838,51 +891,65 @@ final class AppModel: ObservableObject {
         if settingsStore.value.display?.enabled == true { await sendDisplay() }
     }
 
+    // Waits for a pending write to finish. False means the caller was cancelled.
+    private func waitUntilIdle() async -> Bool {
+        while busy && !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        return !Task.isCancelled
+    }
+
     // Re-sends compensated duties after the trim changes without waiting for the
-    // next curve tick. Explicit per-fan manual values are left untouched.
+    // next curve tick. Rapid steps collapse into one write of the final values.
+    // Explicit per-fan manual values are left untouched.
     func applyFanTrimIfNeeded() {
-        guard snapshot.hasSmart, !busy else { return }
-        if settingsStore.value.fanCurve?.enabled == true {
-            lastCurveDuty = nil
-            Task { await updateAutomaticControls() }
-        } else if settingsStore.value.linkedFans {
-            applyManualState()
+        trimTask?.cancel()
+        trimTask = Task {
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard await waitUntilIdle(), snapshot.hasSmart else { return }
+            let settings = settingsStore.value
+            if settings.fanCurve?.enabled == true {
+                lastCurveDuty = nil
+                await updateAutomaticControls()
+            } else if settings.lastPreset != nil || settings.linkedFans {
+                // The same base with new compensation; the chosen preset stays selected.
+                let duties = settings.fanDuties(base: Int((fanTargets.first ?? 50).rounded()))
+                settingsStore.value.manualFanDuty = duties
+                // During an emergency boost the new duties apply on recovery.
+                guard !emergencyBoostActive else { return }
+                await performWrite { try await self.liquidctl.apply(fans: duties) }
+            }
         }
     }
 
-    func applyLightingToAll(_ values: [String: LightingSettings]) {
-        guard !busy else { return }
-        let targets = values.filter { snapshot.supports($0.key, "lighting") }
-        guard !targets.isEmpty else { return }
-        Task {
-            await performWrite {
-                for (role, settings) in targets {
+    @discardableResult
+    func applyLighting(_ values: [String: LightingSettings]) async -> Bool {
+        // Requests run in the order they were made and wait for other writes
+        // instead of being dropped while the device is busy.
+        let previous = lightingTask
+        let task = Task { () -> Bool in
+            _ = await previous?.value
+            guard await waitUntilIdle() else { return false }
+            let targets = values.filter { snapshot.supports($0.key, "lighting") }
+            guard !targets.isEmpty else { return false }
+            return await performWrite {
+                for (role, settings) in targets.sorted(by: { $0.key < $1.key }) {
                     try await self.liquidctl.setLighting(device: role, settings: settings)
+                    self.settingsStore.value.recordLighting(settings, for: role)
                 }
-                var lighting = self.settingsStore.value.lighting ?? [:]
-                for (role, settings) in targets { lighting[role] = settings }
-                self.settingsStore.value.lighting = lighting
             }
         }
-    }
-
-    func applyLighting(_ device: String, settings: LightingSettings) {
-        guard snapshot.supports(device, "lighting"), !busy else { return }
-        Task {
-            await performWrite {
-                try await self.liquidctl.setLighting(device: device, settings: settings)
-                self.settingsStore.value.lighting = (self.settingsStore.value.lighting ?? [:]).merging(
-                    [device: settings], uniquingKeysWith: { _, new in new }
-                )
-            }
-        }
+        lightingTask = task
+        return await task.value
     }
 
     private func restoreLighting() async {
-        for (device, settings) in settingsStore.value.lighting ?? [:] {
-            guard snapshot.supports(device, "lighting") else { continue }
-            do { try await liquidctl.setLighting(device: device, settings: settings) }
-            catch { commandError = error.localizedDescription; updateErrorSummary() }
+        let saved = settingsStore.value
+        for device in (saved.lighting ?? [:]).keys.sorted() where snapshot.supports(device, "lighting") {
+            for settings in saved.lightingToRestore(for: device) {
+                do { try await liquidctl.setLighting(device: device, settings: settings) }
+                catch { commandError = error.localizedDescription; updateErrorSummary() }
+            }
         }
     }
 
@@ -1029,17 +1096,20 @@ final class AppModel: ObservableObject {
             case .installed:
                 break
             }
+            let generation = radiatorCommandGeneration
             do {
                 try await retireTemporaryMotherboardSession()
                 let wasUnavailable = fanServiceStatus == nil
                 let status = try await privilegedFans.status()
+                guard generation == radiatorCommandGeneration else { return }
                 fanServiceStatus = status
                 fanServiceHealth = .installed
                 motherboardError = status.error
-                if status.automatic || wasUnavailable {
+                if (status.automatic || wasUnavailable) && !radiatorTargetEdited {
                     motherboardCPUTarget = Double(status.duty)
                 }
             } catch {
+                guard generation == radiatorCommandGeneration else { return }
                 let inspected = FanServiceInspector.inspect(force: true)
                 fanServiceStatus = nil
                 fanServiceHealth = inspected
@@ -1078,12 +1148,14 @@ final class AppModel: ObservableObject {
     }
 
     private func refreshMotherboard() async {
+        let generation = radiatorCommandGeneration
         do {
             let updated = try await motherboard.readFans()
+            guard generation == radiatorCommandGeneration else { return }
             recordMotherboard(updated)
             if let index = settingsStore.value.motherboardMapping?.confirmedIndex(for: .cpu),
                let reading = updated.fans.first(where: { $0.index == index }),
-               reading.automatic {
+               reading.automatic, !radiatorTargetEdited {
                 motherboardCPUTarget = Double(reading.duty)
             }
         }
@@ -1110,15 +1182,29 @@ final class AppModel: ObservableObject {
     }
 
     func applyMotherboard(_ role: MotherboardFanRole) async {
+        await writeMotherboard(role, target: role == .cpu ? motherboardCPUTarget : motherboardPumpTarget)
+    }
+
+    // The duty is fixed before the first suspension point, so telemetry arriving
+    // during the write cannot change what reaches the hardware.
+    private func beginRadiatorCommand(target: Double? = nil, keepsPreset: Bool = false) {
+        radiatorCommandGeneration += 1
+        radiatorTargetEdited = false
+        if let target { motherboardCPUTarget = target }
+        if !keepsPreset && settingsStore.value.lastPreset != nil { settingsStore.value.lastPreset = nil }
+    }
+
+    private func writeMotherboard(_ role: MotherboardFanRole, target: Double, keepsPreset: Bool = false) async {
         if !usesTemporaryMotherboardControl {
-            guard role == .cpu, !motherboardBusy, !suspended, motherboardCPUTarget.isFinite,
-                  (30...100).contains(motherboardCPUTarget) else { return }
+            guard role == .cpu, !motherboardBusy, !suspended, target.isFinite,
+                  (30...100).contains(target) else { return }
             motherboardBusy = true
+            beginRadiatorCommand(target: target, keepsPreset: keepsPreset)
             radiatorAutomaticOverride = false
             defer { motherboardBusy = false }
             do {
                 try await retireTemporaryMotherboardSession()
-                let status = try await privilegedFans.setCPU(percent: Int(motherboardCPUTarget.rounded()))
+                let status = try await privilegedFans.setCPU(percent: Int(target.rounded()))
                 fanServiceStatus = status
                 fanServiceHealth = .installed
                 motherboardError = status.error
@@ -1133,12 +1219,14 @@ final class AppModel: ObservableObject {
         }
         guard let index = settingsStore.value.motherboardMapping?.confirmedIndex(for: role),
               motherboardInitialized, !motherboardBusy else { return }
-        let target = role == .cpu ? motherboardCPUTarget : motherboardPumpTarget
         guard !suspended, target.isFinite, (Double(role.minimumDuty)...100).contains(target),
               motherboardSnapshot?.fans.contains(where: { $0.index == index }) == true else { return }
         let percent = Int(target.rounded())
         motherboardBusy = true
-        if role == .cpu { radiatorAutomaticOverride = false }
+        if role == .cpu {
+            beginRadiatorCommand(target: target, keepsPreset: keepsPreset)
+            radiatorAutomaticOverride = false
+        }
         defer { motherboardBusy = false }
         do {
             let result = try await motherboard.setDuty(index: index, percent: percent, role: role)
@@ -1171,6 +1259,7 @@ final class AppModel: ObservableObject {
         if !usesTemporaryMotherboardControl {
             guard !motherboardBusy else { return }
             motherboardBusy = true
+            beginRadiatorCommand()
             radiatorAutomaticOverride = true
             defer { motherboardBusy = false }
             do {
@@ -1192,6 +1281,7 @@ final class AppModel: ObservableObject {
         guard let index = settingsStore.value.motherboardMapping?.confirmedIndex(for: .cpu),
               motherboardInitialized, !motherboardBusy else { return }
         motherboardBusy = true
+        beginRadiatorCommand()
         radiatorAutomaticOverride = true
         defer { motherboardBusy = false }
         do {

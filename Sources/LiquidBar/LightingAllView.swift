@@ -5,8 +5,7 @@ struct LightingAllView: View {
     @ObservedObject var model: AppModel
     @ObservedObject var store: SettingsStore
 
-    @State private var settings = LightingSettings()
-    @State private var lastApplied: LightingSettings?
+    @State private var draft = LightingDraft()
     @State private var applyTask: Task<Void, Never>?
 
     private var roles: [String] {
@@ -39,45 +38,47 @@ struct LightingAllView: View {
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 6) {
                 ForEach(effects, id: \.0) { mode, label, symbol in
-                    EffectChip(title: label, symbol: symbol, selected: settings.mode == mode) {
-                        settings.mode = mode
+                    EffectChip(title: label, symbol: symbol, selected: draft.settings.mode == mode) {
+                        draft.settings.mode = mode
+                        scheduleApply(draft.settings)
                     }
                 }
             }
             HStack(spacing: 8) {
                 ForEach(Array(LightingPalette.colors.enumerated()), id: \.offset) { _, color in
-                    ColorSwatch(color: color, selected: LightingPalette.matches(settings, color), size: 20) {
-                        var value = settings
+                    ColorSwatch(color: color, selected: LightingPalette.matches(draft.settings, color), size: 20) {
+                        var value = draft.settings
                         LightingPalette.apply(color, to: &value)
                         value.mode = "fixed"
-                        settings = value
+                        draft.settings = value
+                        scheduleApply(value)
                     }
                 }
                 ColorPicker("", selection: colorBinding, supportsOpacity: false)
                     .labelsHidden()
-                    .frame(width: 26)
+                    .fixedSize()
                     .help(L10n.text("customColor"))
                 Text(L10n.text("customColor"))
                     .font(.system(size: 9))
                     .foregroundStyle(Theme.tertiaryInk)
                 Spacer()
             }
-            .opacity(settings.mode == "off" || settings.mode == "rainbow" ? 0.35 : 1)
-            .disabled(settings.mode == "off" || settings.mode == "rainbow")
+            .opacity(draft.settings.mode == "off" || draft.settings.mode == "rainbow" ? 0.35 : 1)
+            .disabled(draft.settings.mode == "off" || draft.settings.mode == "rainbow")
             HStack(spacing: 8) {
                 Text(L10n.text("brightness"))
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(Theme.secondaryInk)
                     .frame(width: 44, alignment: .leading)
-                Slider(value: $settings.brightness, in: 0...1)
+                Slider(value: $draft.settings.brightness, in: 0...1)
                     .tint(Theme.accent)
-                Text("\(Int(settings.brightness * 100))%")
+                Text("\(Int((draft.settings.brightness * 100).rounded()))%")
                     .font(.system(size: 10, design: .monospaced))
                     .foregroundStyle(Theme.secondaryInk)
                     .frame(width: 32, alignment: .trailing)
             }
-            .opacity(settings.mode == "off" || settings.mode == "rainbow" ? 0.35 : 1)
-            .disabled(settings.mode == "off" || settings.mode == "rainbow")
+            .opacity(draft.settings.mode == "off" || draft.settings.mode == "rainbow" ? 0.35 : 1)
+            .disabled(draft.settings.mode == "off" || draft.settings.mode == "rainbow")
             HStack(spacing: 6) {
                 if model.busy {
                     ProgressView().controlSize(.mini)
@@ -92,37 +93,31 @@ struct LightingAllView: View {
         }
         .cardSurface(padding: 11)
         .onAppear(perform: load)
-        .onDisappear { applyTask?.cancel() }
-        .onChange(of: settings) { _ in scheduleApply() }
+        .onDisappear { flush() }
+        .onChange(of: draft.settings) { _ in scheduleApply() }
         .onReceive(store.$value) { value in
-            let current = roles.compactMap { value.lighting?[$0] }
-            guard current.count == roles.count, let first = current.first else { return }
-            let same = current.allSatisfy {
-                $0.red == first.red && $0.green == first.green && $0.blue == first.blue
-                    && $0.mode == first.mode && $0.brightness == first.brightness
-            }
-            if same, first != settings {
-                applyTask?.cancel()
-                settings = first
-                lastApplied = first
-            }
+            // Follow the groups only while they all agree.
+            let current = roles.compactMap { value.lighting?[$0]?.on("sync") }
+            guard current.count == roles.count, let first = current.first,
+                  current.allSatisfy({ $0 == first }) else { return }
+            if draft.receive(first) { applyTask?.cancel() }
         }
     }
 
     private var powerBinding: Binding<Bool> {
         Binding(
-            get: { settings.mode != "off" },
-            set: { on in settings.mode = on ? "fixed" : "off" }
+            get: { draft.settings.mode != "off" },
+            set: { on in draft.settings.mode = on ? "fixed" : "off" }
         )
     }
 
     private var colorBinding: Binding<Color> {
         Binding(
-            get: { Color(red: settings.red, green: settings.green, blue: settings.blue) },
+            get: { Color(red: draft.settings.red, green: draft.settings.green, blue: draft.settings.blue) },
             set: { color in
-                var value = settings
+                var value = draft.settings
                 LightingPalette.apply(color, to: &value)
-                settings = value
+                draft.settings = value
             }
         )
     }
@@ -137,41 +132,47 @@ struct LightingAllView: View {
     }
 
     private func load() {
-        applyTask?.cancel()
-        applyTask = nil
-        let first = roles.compactMap { store.value.lighting?[$0] }.first ?? LightingSettings()
-        settings = first
-        lastApplied = first
+        draft.load((roles.compactMap { store.value.lighting?[$0] }.first ?? LightingSettings()).on("sync"))
     }
 
-    private func scheduleApply() {
-        guard settings != lastApplied else { return }
-        applyTask?.cancel()
-        let snapshot = settings
-        applyTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 300_000_000)
-            guard !Task.isCancelled else { return }
-            var waits = 0
-            while model.busy && waits < 30 {
-                try? await Task.sleep(nanoseconds: 100_000_000)
-                waits += 1
+    // Each group keeps its selected channel.
+    private func groupValues(_ value: LightingSettings) -> [String: LightingSettings] {
+        Dictionary(uniqueKeysWithValues: roles.map { role in
+            let real = LightingSettings.channels(for: role)
+            let available = real.count > 1 ? real + ["sync"] : real
+            let last = store.value.lighting?[role]?.channel ?? ""
+            return (role, value.on(available.contains(last) ? last : available[0]))
+        })
+    }
+
+    private func scheduleApply(_ value: LightingSettings? = nil) {
+        let snapshot = value ?? draft.settings
+        // An explicit choice (value != nil) is sent even if the panel already shows it.
+        guard value != nil || draft.hasEdits else {
+            if draft.pending != snapshot {
+                applyTask?.cancel()
+                draft.pending = nil
             }
-            guard !Task.isCancelled else { return }
-            var values: [String: LightingSettings] = [:]
-            for role in roles {
-                var value = store.value.lighting?[role]
-                    ?? LightingSettings(channel: role == "aura" ? "led2" : "led1")
-                let available = role == "aura" ? ["led2"] : ["led1", "led2", "sync"]
-                if !available.contains(value.channel) { value.channel = available.first ?? "sync" }
-                value.red = snapshot.red
-                value.green = snapshot.green
-                value.blue = snapshot.blue
-                value.mode = snapshot.mode
-                value.brightness = snapshot.brightness
-                values[role] = value
-            }
-            model.applyLightingToAll(values)
-            lastApplied = snapshot
+            return
         }
+        applyTask?.cancel()
+        draft.pending = snapshot
+        applyTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard !Task.isCancelled else { return }
+            applyTask = nil // Sent requests are queued by the model and never cancelled.
+            draft.begin(snapshot)
+            await model.applyLighting(groupValues(snapshot))
+            draft.finish(snapshot)
+        }
+    }
+
+    // Leaving the view or switching target sends the last edit instead of dropping it.
+    private func flush() {
+        guard let pending = draft.pending else { return }
+        applyTask?.cancel()
+        draft.pending = nil
+        let values = groupValues(pending)
+        Task { await model.applyLighting(values) }
     }
 }

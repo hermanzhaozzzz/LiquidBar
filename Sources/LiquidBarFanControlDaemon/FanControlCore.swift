@@ -10,6 +10,7 @@ final class FanControlCore {
     private let log: (String, String, Bool?, String?) -> Void
     private(set) var owner: UUID?
     private var deadline: TimeInterval = 0
+    private var manualPercent: Int?
     private var sample: CPUFanSample?
     private(set) var lastReason = "starting"
     private(set) var error: String?
@@ -40,19 +41,22 @@ final class FanControlCore {
         guard (30...100).contains(percent) else { throw FanControlError("CPU fan duty must be 30–100%.") }
         guard owner == nil || owner == client else { throw FanControlError("Another LiquidBar connection owns CPU fan control.") }
         let before = try backend.read()
+        // Full speed is the maximum cooling request, so heat never refuses it.
         guard let temperature = before.temperature, temperature.isFinite,
-              temperature < FanControlConstants.maximumTemperature else {
+              temperature < FanControlConstants.maximumTemperature || percent == 100 else {
             try restore(reason: "invalid_or_hot_temperature")
-            throw FanControlError("CPU temperature is unavailable or at least 75°C; motherboard automatic control is active.")
+            throw FanControlError("CPU temperature is unavailable, or at least 75°C where only 100% is accepted; motherboard automatic control is active.")
         }
         owner = client // Includes uncertain writes; cleanup remains our responsibility.
         deadline = clock() + FanControlConstants.leaseSeconds
+        manualPercent = nil // A previous 100% must not vouch for an uncertain write.
         do {
             try backend.set(percent: percent)
             let after = try backend.read()
             guard !after.automatic, abs(after.duty - percent) <= 1, after.rpm > 0 else {
                 throw FanControlError("The CPU fan controller did not confirm the manual setting.")
             }
+            manualPercent = percent
             sample = after; error = nil; lastReason = "user_set_\(percent)"
             log("manual", lastReason, nil, nil)
             return try status(client: client)
@@ -90,7 +94,7 @@ final class FanControlCore {
             guard let temperature = current.temperature, temperature.isFinite else {
                 try restore(reason: "invalid_temperature"); return
             }
-            if temperature >= FanControlConstants.maximumTemperature { try restore(reason: "overheat"); return }
+            if temperature >= FanControlConstants.maximumTemperature && manualPercent != 100 { try restore(reason: "overheat"); return }
             if current.rpm <= 0 { try restore(reason: "fan_feedback_missing"); return }
             if current.automatic {
                 owner = nil; lastReason = "external_automatic_control"
@@ -124,7 +128,7 @@ final class FanControlCore {
             try backend.restoreAutomatic()
             let restored = try backend.read()
             guard restored.automatic else { throw FanControlError("CPU fan automatic control was not confirmed.") }
-            sample = restored; owner = nil; deadline = 0; lastReason = reason
+            sample = restored; owner = nil; deadline = 0; manualPercent = nil; lastReason = reason
             if let temperature = restored.temperature, temperature.isFinite,
                temperature < FanControlConstants.maximumTemperature, restored.rpm > 0 {
                 error = nil

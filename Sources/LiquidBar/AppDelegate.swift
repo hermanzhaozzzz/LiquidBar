@@ -63,10 +63,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         Task {
             let completed = await model.stop()
-            sender.reply(toApplicationShouldTerminate: completed)
-            if !completed { showPopover() }
+            // A failed restoration may never be confirmed in this session, so the
+            // user decides instead of being unable to quit at all.
+            let quit = completed || confirmUnsafeQuit()
+            sender.reply(toApplicationShouldTerminate: quit)
+            if !quit { showPopover() }
         }
         return .terminateLater
+    }
+
+    private func confirmUnsafeQuit() -> Bool {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = L10n.text("unsafeQuitTitle")
+        alert.informativeText = L10n.text("unsafeQuitBody") + "\n\n" + (model.lastError ?? "")
+        alert.addButton(withTitle: L10n.text("cancel"))
+        alert.addButton(withTitle: L10n.text("quitAnyway"))
+        NSApplication.shared.activate(ignoringOtherApps: true)
+        return alert.runModal() == .alertSecondButtonReturn
     }
 
     func popoverDidClose(_ notification: Notification) {

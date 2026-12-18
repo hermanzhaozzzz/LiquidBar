@@ -142,7 +142,9 @@ struct AppSettings: Codable, Equatable {
     // Optional for backward-compatible decoding of settings written by older versions.
     var fanDutyTrim: [Int]? = [0, 0, 0]
     var fanCurve: FanCurveSettings?
+    // The last command per device; channelLighting remembers each physical channel.
     var lighting: [String: LightingSettings]?
+    var channelLighting: [String: [String: LightingSettings]]?
     var showLightingInPanel: Bool? = false
     var display: DisplaySettings?
     var motherboardMapping: MotherboardMappingSettings?
@@ -180,6 +182,30 @@ struct AppSettings: Codable, Equatable {
         return (0..<3).map { index in
             min(100, max(30, duty + trims[index]))
         }
+    }
+
+    mutating func recordLighting(_ settings: LightingSettings, for role: String) {
+        var channels = channelLighting?[role] ?? [:]
+        func store(_ value: LightingSettings) {
+            let targets = value.channel == "sync" ? LightingSettings.channels(for: role) : [value.channel]
+            for channel in targets { channels[channel] = value.on(channel) }
+        }
+        // Settings written by older versions only know the last command.
+        if channels.isEmpty, let previous = lighting?[role] { store(previous) }
+        store(settings)
+        channelLighting = (channelLighting ?? [:]).merging([role: channels]) { _, new in new }
+        lighting = (lighting ?? [:]).merging([role: settings]) { _, new in new }
+    }
+
+    func lightingSettings(for role: String, channel: String) -> LightingSettings? {
+        (channelLighting?[role]?[channel] ?? lighting?[role])?.on(channel)
+    }
+
+    func lightingToRestore(for role: String) -> [LightingSettings] {
+        guard let last = lighting?[role] else { return [] }
+        // A sync command covered every channel and keeps animations in step.
+        guard last.channel != "sync", let channels = channelLighting?[role], !channels.isEmpty else { return [last] }
+        return channels.sorted { $0.key < $1.key }.map(\.value)
     }
 
     static func defaultPreset(_ id: PresetID) -> CoolingPreset {
@@ -294,12 +320,62 @@ struct LightingSettings: Codable, Equatable {
     var blue = 1.0
     var brightness = 1.0
 
+    static func channels(for role: String) -> [String] {
+        role == "aura" ? ["led2"] : ["led1", "led2"]
+    }
+
+    func on(_ channel: String) -> LightingSettings {
+        var value = self
+        value.channel = channel
+        return value
+    }
+
     var rgb: [Int] {
         [red, green, blue].map { value in
             let component = value.isFinite ? min(1, max(0, value)) : 0
             let level = brightness.isFinite ? min(1, max(0, brightness)) : 1
             return Int((component * level * 255).rounded())
         }
+    }
+}
+
+// Separates what the user is editing from what the device last confirmed, so a
+// finished write or an unrelated settings change never reverts a newer edit.
+struct LightingDraft: Equatable {
+    var settings = LightingSettings()
+    // Scheduled but not sent yet.
+    var pending: LightingSettings?
+    private var applied: LightingSettings?
+    private var stored: LightingSettings?
+    private var sent: [LightingSettings] = []
+
+    var hasEdits: Bool { settings != (sent.last ?? applied) }
+
+    mutating func load(_ value: LightingSettings) {
+        self = LightingDraft()
+        settings = value
+        applied = value
+        stored = value
+    }
+
+    mutating func begin(_ value: LightingSettings) {
+        pending = nil
+        sent.append(value)
+    }
+
+    mutating func finish(_ value: LightingSettings) {
+        if let index = sent.firstIndex(of: value) { sent.remove(at: index) }
+    }
+
+    // Returns true when another control changed this target and the draft follows it.
+    mutating func receive(_ value: LightingSettings) -> Bool {
+        guard value != stored else { return false }
+        stored = value
+        applied = value
+        guard !sent.contains(value) else { return false }
+        settings = value
+        pending = nil
+        return true
     }
 }
 

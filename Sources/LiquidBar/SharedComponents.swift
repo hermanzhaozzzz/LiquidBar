@@ -107,7 +107,7 @@ struct TemperatureChart: View {
         var line = Path()
         var fill = Path()
         var hasPoint = false
-        var segmentStart: CGPoint?
+        var segment: [CGPoint] = []
 
         func x(for sample: HistorySample) -> CGFloat {
             CGFloat(size.width * (sample.timestamp.timeIntervalSinceReferenceDate - start) / duration)
@@ -120,10 +120,8 @@ struct TemperatureChart: View {
         for sample in samples {
             guard let value = sample[keyPath: item.keyPath] else {
                 hasPoint = false
-                if let start = segmentStart {
-                    closeFill(&fill, from: start, to: line.currentPoint ?? start, size: size)
-                    segmentStart = nil
-                }
+                closeFill(&fill, under: segment, size: size)
+                segment = []
                 continue
             }
             let point = CGPoint(x: x(for: sample), y: y(for: value))
@@ -131,13 +129,11 @@ struct TemperatureChart: View {
                 line.addLine(to: point)
             } else {
                 line.move(to: point)
-                segmentStart = point
             }
+            segment.append(point)
             hasPoint = true
         }
-        if let segmentStart {
-            closeFill(&fill, from: segmentStart, to: line.currentPoint ?? segmentStart, size: size)
-        }
+        closeFill(&fill, under: segment, size: size)
 
         if !fill.isEmpty {
             context.fill(
@@ -152,10 +148,10 @@ struct TemperatureChart: View {
         context.stroke(line, with: .color(item.color), lineWidth: 1.6)
     }
 
-    private func closeFill(_ fill: inout Path, from start: CGPoint, to end: CGPoint, size: CGSize) {
+    private func closeFill(_ fill: inout Path, under points: [CGPoint], size: CGSize) {
+        guard let start = points.first, let end = points.last else { return }
         fill.move(to: CGPoint(x: start.x, y: size.height))
-        fill.addLine(to: start)
-        fill.addLine(to: end)
+        for point in points { fill.addLine(to: point) }
         fill.addLine(to: CGPoint(x: end.x, y: size.height))
         fill.closeSubpath()
     }
@@ -389,7 +385,9 @@ struct FanControlRow: View {
                 Text("\(Int(target.rounded()))%")
                     .font(Typography.numeral(12))
                     .foregroundStyle(Theme.accent)
-                    .frame(width: 34, alignment: .trailing)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .frame(minWidth: 40, alignment: .trailing)
             }
             Slider(value: roundedTarget, in: minimum...100, onEditingChanged: { editing in
                 if !editing { onCommit() }

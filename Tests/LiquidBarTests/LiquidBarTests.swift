@@ -345,3 +345,43 @@ func disconnectedOptionalDeviceRetainsOnlyUsefulErrorRow() {
     #expect(!snapshot.hasSmart)
     #expect(DeviceSnapshot.unavailable.visibleDeviceRoles.isEmpty)
 }
+
+@Test
+func lightingChannelsMigrateFromSingleSavedCommand() throws {
+    var settings = AppSettings()
+    settings.lighting = ["smart": LightingSettings(channel: "sync", red: 1)]
+    #expect(settings.lightingToRestore(for: "smart") == [LightingSettings(channel: "sync", red: 1)])
+    settings.recordLighting(LightingSettings(channel: "led2", red: 0.2), for: "smart")
+    #expect(settings.lightingSettings(for: "smart", channel: "led1")?.red == 1)
+    #expect(settings.lightingSettings(for: "smart", channel: "led2")?.red == 0.2)
+    let decoded = try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(settings))
+    #expect(decoded == settings)
+    settings.recordLighting(LightingSettings(channel: "sync", red: 0.5), for: "smart")
+    #expect(settings.lightingToRestore(for: "smart").map(\.channel) == ["sync"])
+    #expect(settings.lightingSettings(for: "smart", channel: "led1")?.red == 0.5)
+}
+
+@Test
+func lightingDraftKeepsNewerEditsAndFollowsOtherControls() {
+    var draft = LightingDraft()
+    let original = LightingSettings(brightness: 0.1)
+    let sent = LightingSettings(brightness: 0.5)
+    let newer = LightingSettings(brightness: 0.8)
+    draft.load(original)
+    #expect(!draft.hasEdits)
+    draft.settings = sent
+    #expect(draft.hasEdits)
+    draft.begin(sent)
+    #expect(!draft.hasEdits)
+    draft.settings = newer
+    // An unrelated settings change, then the confirmation of the earlier write.
+    let unrelated = draft.receive(original)
+    let confirmation = draft.receive(sent)
+    #expect(!unrelated && !confirmation)
+    draft.finish(sent)
+    #expect(draft.settings == newer && draft.hasEdits)
+    let external = LightingSettings(mode: "off")
+    let followed = draft.receive(external)
+    #expect(followed)
+    #expect(draft.settings == external && !draft.hasEdits)
+}

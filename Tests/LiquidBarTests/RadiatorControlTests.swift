@@ -150,3 +150,179 @@ private func radiatorRequests(_ directory: URL) throws -> [[String: Any]] {
         try await service.shutdown()
     }
 }
+
+@MainActor
+private struct CoolingRig {
+    let directory: URL
+    let store: SettingsStore
+    let model: AppModel
+    let usb: LiquidctlService
+    let board: MotherboardService
+
+    // Simulated USB controller and motherboard; nothing here reaches hardware.
+    init(usbDelay: Double = 0, smart: Bool = true, configure: (inout AppSettings) -> Void = { _ in }) async throws {
+        directory = FileManager.default.temporaryDirectory.appendingPathComponent("LiquidBarRig-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let helper = directory.appendingPathComponent("usb.py")
+        try """
+        import json,pathlib,sys,time
+        root=pathlib.Path(__file__).parent
+        devices={'smart':{'connected':\(smart ? "True" : "False"),'capabilities':['fan_control','lighting'],'channels':[]}}
+        for line in sys.stdin:
+            req=json.loads(line)
+            with (root/'usb').open('a') as f: f.write(json.dumps(req)+'\\n')
+            if req['action']!='status': time.sleep(\(usbDelay))
+            print(json.dumps({'id':req['id'],'ok':True,'data':{'devices':devices,'fan_rpm':[900,800,700],'fan_duty':[50,50,50]}}),flush=True)
+        """.write(to: helper, atomically: true, encoding: .utf8)
+        usb = LiquidctlService(executable: URL(fileURLWithPath: "/usr/bin/python3"), helper: helper)
+        board = try radiatorHelper(directory)
+        store = SettingsStore(baseDirectory: directory)
+        store.value.temporaryMotherboardControl = true
+        store.value.motherboardMapping = MotherboardMappingSettings(cpuIndex: 1, pumpIndex: 5, confirmedCPUIndex: 1)
+        configure(&store.value)
+        model = AppModel(settingsStore: store, historyStore: HistoryStore(baseDirectory: directory),
+                         liquidctl: usb, motherboard: board, fanServiceInstalled: { false })
+        model.refreshNow()
+        let ready = model
+        try await wait { ready.radiatorFan != nil && ready.snapshot.connected == smart && (!smart || ready.snapshot.hasSmart) }
+    }
+
+    func wait(_ condition: () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(10)
+        while !condition() && Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
+        #expect(condition())
+    }
+
+    func usbWrites(_ action: String) throws -> [[String: Any]] {
+        let path = directory.appendingPathComponent("usb")
+        guard FileManager.default.fileExists(atPath: path.path) else { return [] }
+        return try String(contentsOf: path, encoding: .utf8).split(separator: "\n").map {
+            try JSONSerialization.jsonObject(with: Data($0.utf8)) as! [String: Any]
+        }.filter { $0["action"] as? String == action }
+    }
+
+    func applied() throws -> [[Int]] { try usbWrites("apply").map { $0["fans"] as! [Int] } }
+
+    func radiatorWrites() throws -> [Int] {
+        try radiatorRequests(directory).filter { $0["action"] as? String == "set" }.map { $0["percent"] as! Int }
+    }
+
+    func close() async throws {
+        try await usb.stop()
+        try await board.shutdown()
+        try FileManager.default.removeItem(at: directory)
+    }
+}
+
+@Test @MainActor func presetRadiatorTargetSurvivesTelemetryDuringSlowUSBWrite() async throws {
+    let rig = try await CoolingRig(usbDelay: 1)
+    #expect(rig.model.motherboardCPUTarget == 53)
+    rig.model.applyPreset(.full)
+    for _ in 0..<5 {
+        await rig.model.prepareRadiatorControl()
+        try await Task.sleep(nanoseconds: 50_000_000)
+    }
+    try await rig.wait { !rig.model.busy && !rig.model.motherboardBusy && rig.model.radiatorFan?.duty == 100 }
+    #expect(try rig.radiatorWrites() == [100])
+    #expect(try rig.applied() == [[100, 100, 100]])
+    #expect(rig.model.isPresetActive(.full))
+    try await rig.close()
+}
+
+@Test @MainActor func telemetryDoesNotMoveRadiatorSliderBeingDragged() async throws {
+    let rig = try await CoolingRig()
+    rig.model.editRadiatorTarget(80)
+    await rig.model.prepareRadiatorControl()
+    #expect(rig.model.motherboardCPUTarget == 80)
+    await rig.model.applyMotherboard(.cpu)
+    #expect(try rig.radiatorWrites() == [80])
+    try await rig.close()
+}
+
+@Test @MainActor func presetHighlightFollowsActualRadiatorControl() async throws {
+    let rig = try await CoolingRig { $0.lastPreset = .full }
+    // After a restart the BIOS owns the radiator, so the saved preset is not in effect.
+    #expect(!rig.model.isPresetActive(.full))
+    rig.model.applyPreset(.full)
+    try await rig.wait { !rig.model.busy && rig.model.isPresetActive(.full) && rig.model.radiatorFan?.duty == 100 }
+    rig.model.editRadiatorTarget(40)
+    await rig.model.applyMotherboard(.cpu)
+    #expect(rig.store.value.lastPreset == nil)
+    try await rig.close()
+}
+
+@Test @MainActor func presetsControlRadiatorWithoutSmartDevice() async throws {
+    let rig = try await CoolingRig(smart: false)
+    #expect(rig.model.canApplyPreset)
+    rig.model.applyPreset(.performance)
+    try await rig.wait { rig.model.radiatorFan?.duty == 80 }
+    #expect(try rig.applied().isEmpty)
+    try await rig.close()
+}
+
+@Test @MainActor func draggingOneFanOutOfCurveModeKeepsDraggedValue() async throws {
+    let rig = try await CoolingRig { $0.fanCurve = FanCurveSettings(enabled: true) }
+    rig.model.editFanTarget(index: 0, value: 80)
+    rig.model.applyFan(index: 0)
+    try await rig.wait { (try? rig.applied().count) == 1 && !rig.model.busy }
+    #expect(try rig.applied() == [[80, 50, 50]])
+    #expect(rig.store.value.manualFanDuty == [80, 50, 50])
+    #expect(rig.store.value.fanCurve?.enabled == false)
+    try await rig.close()
+}
+
+@Test @MainActor func emergencyRecoveryKeepsTrimAndNewerUserChoice() async throws {
+    let rig = try await CoolingRig {
+        $0.automaticEmergencyBoost = true
+        $0.fanDutyTrim = [0, 0, -10]
+    }
+    func settle(_ count: Int) async throws {
+        try await rig.wait { (try? rig.applied().count) == count && !rig.model.busy && !rig.model.motherboardBusy }
+    }
+    rig.model.applyPreset(.performance)
+    try await settle(1)
+    rig.model.transition(to: .critical)
+    try await settle(2)
+    rig.model.transition(to: .normal)
+    try await settle(3)
+    #expect(try rig.applied() == [[75, 75, 65], [100, 100, 100], [75, 75, 65]])
+
+    rig.model.transition(to: .critical)
+    try await settle(4)
+    rig.model.applyPreset(.quiet)
+    try await settle(5)
+    rig.model.transition(to: .normal)
+    try await Task.sleep(nanoseconds: 300_000_000)
+    #expect(try rig.applied().count == 5)
+    #expect(try rig.applied().last == [35, 35, 30])
+    try await rig.close()
+}
+
+@Test @MainActor func rapidTrimStepsSendFinalValueAndKeepPreset() async throws {
+    let rig = try await CoolingRig(usbDelay: 0.5)
+    rig.model.applyPreset(.daily)
+    for trim in 1...5 {
+        rig.store.value.fanDutyTrim = [0, 0, -trim]
+        rig.model.applyFanTrimIfNeeded()
+    }
+    try await rig.wait { (try? rig.applied().count) == 2 && !rig.model.busy }
+    #expect(try rig.applied() == [[50, 50, 50], [50, 50, 45]])
+    #expect(rig.store.value.lastPreset == .daily)
+    try await rig.close()
+}
+
+@Test @MainActor func lightingWaitsForBusyDeviceAndRemembersEachChannel() async throws {
+    let rig = try await CoolingRig(usbDelay: 1.2)
+    let red = LightingSettings(channel: "led1", red: 1, green: 0, blue: 0)
+    let blue = LightingSettings(channel: "led2", red: 0, green: 0, blue: 1)
+    rig.model.applyPreset(.daily)
+    async let first = rig.model.applyLighting(["smart": red])
+    async let second = rig.model.applyLighting(["smart": blue])
+    let results = await [first, second]
+    #expect(results == [true, true])
+    #expect(try rig.usbWrites("lighting").count == 2)
+    #expect(rig.store.value.lightingSettings(for: "smart", channel: "led1") == red)
+    #expect(rig.store.value.lightingSettings(for: "smart", channel: "led2") == blue)
+    #expect(rig.store.value.lightingToRestore(for: "smart") == [red, blue])
+    try await rig.close()
+}

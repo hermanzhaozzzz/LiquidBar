@@ -124,7 +124,7 @@ struct MotherboardSettingsView: View {
                                 .font(.system(size: 11))
                                 .foregroundStyle(Theme.ink)
                             Spacer()
-                            Text("\(fan.rpm) RPM")
+                            Text(verbatim: "\(fan.rpm) RPM")
                                 .font(.system(size: 10, design: .monospaced))
                                 .foregroundStyle(Theme.secondaryInk)
                             Text("\(fan.duty)%")
@@ -168,7 +168,7 @@ struct MotherboardSettingsView: View {
                 }
 
                 Hairline()
-                motherboardSlider(role: .cpu, title: "CPU_FAN", value: $model.motherboardCPUTarget, minimum: 30)
+                motherboardSlider(role: .cpu, title: "CPU_FAN", value: Binding(get: { model.motherboardCPUTarget }, set: model.editRadiatorTarget), minimum: 30)
 
                 DisclosureGroup(isExpanded: $showPumpControls) {
                     VStack(alignment: .leading, spacing: 8) {

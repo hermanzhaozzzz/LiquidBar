@@ -168,11 +168,11 @@ struct PopoverView: View {
                 PresetChip(
                     title: L10n.preset(id),
                     detail: presetDetail(preset),
-                    selected: store.value.lastPreset == id
+                    selected: model.isPresetActive(id)
                 ) {
                     model.applyPreset(id)
                 }
-                .disabled(model.busy || !model.snapshot.hasSmart)
+                .disabled(!model.canApplyPreset)
             }
         }
     }
@@ -259,7 +259,7 @@ struct PopoverView: View {
             FanControlRow(
                 name: L10n.text("radiatorFan"),
                 symbol: "wind",
-                target: $model.motherboardCPUTarget,
+                target: Binding(get: { model.motherboardCPUTarget }, set: model.editRadiatorTarget),
                 minimum: 30,
                 rpm: model.radiatorFan?.rpm,
                 actualDuty: model.radiatorFan?.duty,
@@ -278,7 +278,7 @@ struct PopoverView: View {
                         .lineLimit(1)
                     Spacer(minLength: 6)
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
-                        Text(model.aioPumpRPM.map { "\($0) RPM" } ?? "-- RPM")
+                        Text(verbatim: model.aioPumpRPM.map { "\($0) RPM" } ?? "-- RPM")
                             .font(.system(size: 10, design: .monospaced))
                             .foregroundStyle(Theme.secondaryInk)
                         if let duty = model.aioPumpDuty {
@@ -455,13 +455,7 @@ struct PopoverView: View {
     private func fanBinding(_ index: Int) -> Binding<Double> {
         Binding(
             get: { model.fanTargets[index] },
-            set: { value in
-                if store.value.linkedFans {
-                    model.fanTargets = Array(repeating: value, count: 3)
-                } else {
-                    model.fanTargets[index] = value
-                }
-            }
+            set: { model.editFanTarget(index: index, value: $0) }
         )
     }
 
