@@ -146,7 +146,6 @@ struct AppSettings: Codable, Equatable {
     // The last command per device; channelLighting remembers each physical channel.
     var lighting: [String: LightingSettings]?
     var channelLighting: [String: [String: LightingSettings]]?
-    var showLightingInPanel: Bool? = false
     var display: DisplaySettings?
     var motherboardMapping: MotherboardMappingSettings?
     var temporaryMotherboardControl: Bool?
@@ -162,7 +161,6 @@ struct AppSettings: Codable, Equatable {
         fanDutyTrim = Array(((fanDutyTrim ?? []) + [0, 0, 0]).prefix(3)).map {
             min(30, max(-30, $0))
         }
-        showLightingInPanel = showLightingInPanel ?? false
         if var curve = fanCurve { curve.sanitize(); fanCurve = curve }
         for id in PresetID.allCases {
             let fallback = AppSettings.defaultPreset(id)

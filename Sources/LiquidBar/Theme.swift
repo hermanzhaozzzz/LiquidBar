@@ -6,7 +6,6 @@ enum Theme {
     static let canvas = dynamic(light: 0xF7F5EF, dark: 0x1A1917)
     static let surface = dynamic(light: 0xFDFCF8, dark: 0x24221F)
     static let surfaceMuted = dynamic(light: 0xF0EDE3, dark: 0x2C2A26)
-    static let surfaceStrong = dynamic(light: 0xE9E5D9, dark: 0x35322D)
     static let border = dynamic(light: 0xE3DFD2, dark: 0x3A3731)
     static let ink = dynamic(light: 0x23211D, dark: 0xF1EEE5)
     static let secondaryInk = dynamic(light: 0x6F6A60, dark: 0xACA79C)
@@ -30,11 +29,9 @@ enum Theme {
     enum Radius {
         static let card: CGFloat = 12
         static let control: CGFloat = 8
-        static let pill: CGFloat = 999
     }
 
     enum Spacing {
-        static let page: CGFloat = 18
         static let card: CGFloat = 14
         static let row: CGFloat = 10
     }
@@ -52,13 +49,6 @@ enum Theme {
         case .normal: return NSColor(hex: dark ? 0x7CC3A7 : 0x2F6F5E)
         case .warning: return NSColor(hex: dark ? 0xE5AE6B : 0xA9611F)
         case .critical: return NSColor(hex: dark ? 0xF0806A : 0xA83224)
-        }
-    }
-
-    static func lineColor(for sensor: MenuBarSensor) -> Color {
-        switch sensor {
-        case .cpu: return cpuLine
-        case .gpu: return gpuLine
         }
     }
 
