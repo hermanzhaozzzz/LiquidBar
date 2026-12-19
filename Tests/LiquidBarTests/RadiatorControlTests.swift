@@ -347,6 +347,7 @@ private struct CoolingRig {
     await rig.model.updateAutomaticControls()
     #expect(try rig.radiatorWrites() == [75])
     #expect(try rig.applied() == [[75, 75, 75]])
+    #expect(rig.model.radiatorFollowsCurve)
     // A steady duty is not rewritten.
     await rig.model.updateAutomaticControls()
     #expect(try rig.radiatorWrites() == [75])
@@ -372,6 +373,7 @@ private struct CoolingRig {
     #expect(try rig.applied() == [[75, 75, 75]])
     #expect(try rig.radiatorWrites().isEmpty)
     #expect(rig.model.radiatorFan?.automatic == true)
+    #expect(!rig.model.radiatorFollowsCurve)
     try await rig.close()
 }
 
@@ -387,6 +389,7 @@ private struct CoolingRig {
     await rig.model.applyMotherboard(.cpu)
     try await rig.wait { !rig.model.busy && (try? rig.applied().count) == 3 }
     #expect(rig.store.value.fanCurve?.enabled == false)
+    #expect(!rig.model.radiatorFollowsCurve)
     #expect(try rig.radiatorWrites() == [75, 40])
     // NZXT keeps the last curve duty as its manual target.
     #expect(try rig.applied().last == [100, 100, 100])
@@ -394,8 +397,10 @@ private struct CoolingRig {
 
     rig.model.setCurveEnabled(true)
     try await rig.wait { !rig.model.busy && !rig.model.motherboardBusy && (try? rig.radiatorWrites().count) == 3 }
+    #expect(rig.model.radiatorFollowsCurve)
     await rig.model.restoreRadiatorAutomatic()
     #expect(rig.store.value.fanCurve?.enabled == false)
     #expect(rig.model.radiatorFan?.automatic == true)
+    #expect(!rig.model.radiatorFollowsCurve)
     try await rig.close()
 }

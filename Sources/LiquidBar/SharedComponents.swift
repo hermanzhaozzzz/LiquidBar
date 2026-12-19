@@ -322,13 +322,16 @@ struct EffectChip: View {
 struct ModeSwitch: View {
     @Binding var isAutomatic: Bool
     var enabled = true
+    var automaticLabel: String?
+    var manualLabel: String?
+    var manualColor: Color = Theme.secondaryInk
     let onToggle: (Bool) -> Void
 
     var body: some View {
         HStack(spacing: 4) {
-            Text(isAutomatic ? L10n.text("automatic") : L10n.text("manual"))
+            Text(isAutomatic ? automaticLabel ?? L10n.text("automatic") : manualLabel ?? L10n.text("manual"))
                 .font(.system(size: 9, weight: .semibold))
-                .foregroundStyle(isAutomatic ? Theme.cool : Theme.secondaryInk)
+                .foregroundStyle(isAutomatic ? Theme.cool : manualColor)
             Toggle("", isOn: Binding(
                 get: { isAutomatic },
                 set: { onToggle($0) }

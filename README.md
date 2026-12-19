@@ -54,8 +54,9 @@ with NCT6798D. LiquidBar does not change the BIOS PWM/DC mode.
   keeping its on/off state; an edited curve keeps its points and has no plateau
   until it is turned on.
 - Each controllable cooling row shows its current mode. Dragging a slider switches
-  that channel to manual. The radiator switch restores motherboard automatic
-  control. The three NZXT channels share the software CPU curve, so their auto
+  that channel to manual. The radiator switch reads "Motherboard auto" when on;
+  when off it reads "Curve" while the LiquidBar curve drives the radiator and
+  "Manual" otherwise. Flipping it leaves the curve. The three NZXT channels share the software CPU curve, so their auto
   switch is group-level. GPU fans stay monitoring-only because macOS has no
   verified restorable write interface.
 - An armed Smart curve renews a 15-second helper lease. Lost updates, parent EOF

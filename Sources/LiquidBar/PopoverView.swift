@@ -264,6 +264,8 @@ struct PopoverView: View {
                 rpm: model.radiatorFan?.rpm,
                 actualDuty: model.radiatorFan?.duty,
                 enabled: model.canControlRadiator,
+                mode: model.radiatorFollowsCurve ? L10n.text("curveShort") : nil,
+                modeColor: Theme.cool,
                 onCommit: { Task { await model.applyMotherboard(.cpu) } }
             )
             if model.fanServiceHealth == .installed || model.aioPumpRPM != nil {
@@ -350,7 +352,10 @@ struct PopoverView: View {
         } else {
             ModeSwitch(
                 isAutomatic: .constant(model.radiatorAutomaticOverride ?? model.radiatorFan?.automatic == true),
-                enabled: model.canControlRadiator
+                enabled: model.canControlRadiator,
+                automaticLabel: L10n.text("motherboardAuto"),
+                manualLabel: L10n.text(model.radiatorFollowsCurve ? "curveShort" : "manual"),
+                manualColor: model.radiatorFollowsCurve ? Theme.cool : Theme.secondaryInk
             ) { automatic in
                 Task {
                     if automatic {

@@ -1116,6 +1116,13 @@ final class AppModel: ObservableObject {
         return motherboardSnapshot?.fans.first { $0.index == index }
     }
 
+    /// The curve, not BIOS, sets CPU_FAN: it is on, drives the radiator, and the header is out of motherboard auto.
+    var radiatorFollowsCurve: Bool {
+        guard let curve = settingsStore.value.fanCurve, curve.enabled, curve.drivesRadiator,
+              radiatorMappingConfirmed, let fan = radiatorFan else { return false }
+        return !(radiatorAutomaticOverride ?? fan.automatic)
+    }
+
     var canControlRadiator: Bool {
         radiatorMappingConfirmed && radiatorFan != nil && (usesTemporaryMotherboardControl ? motherboardInitialized : true) && !motherboardBusy && !suspended
     }
