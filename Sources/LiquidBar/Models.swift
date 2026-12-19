@@ -291,69 +291,200 @@ struct DeviceCapability: Codable, Equatable {
     var error: String?
 }
 
+struct FanCurvePoint: Codable, Equatable {
+    var temperature: Double
+    var duty: Int
+}
+
 struct FanCurveSettings: Codable, Equatable {
+    /// The NZXT fans follow the curve.
     var enabled = false
+    // The motherboard CPU_FAN radiator follows the curve, independently of the
+    // NZXT fans. Optional so curves saved by older versions still decode.
+    var radiatorFollows: Bool? = false
+    // Five draggable points, joined by a monotone smooth curve unless `smooth`
+    // is off. Optional so curves saved before 0.6.0 decode; migrate fills them.
+    var points: [FanCurvePoint]? = FanCurveSettings.defaultPoints
+    var smooth: Bool? = true
+    // The 0.5.x curve, kept only to migrate it into points.
     var coolTemperature = 40.0
     var hotTemperature = 60.0
     var minimumDuty = 50
     var maximumDuty = 100
-    // Optional so curves saved by older versions still decode; nil means on.
-    var radiatorFollows: Bool? = true
-    // Optional plateau: the curve climbs to plateauDuty at plateauTemperature,
-    // holds it until the high point, then jumps to the maximum. nil keeps the
-    // single straight line; curves saved by earlier builds decode without one.
     var plateauTemperature: Double? = 55
     var plateauDuty: Int? = 75
-    // nil for curves saved before the 55°C plateau defaults; see migrateLegacyDefaults.
+    // nil for curves saved before 0.5.0; see migrate.
     var defaultsRevision: Int? = FanCurveSettings.currentDefaultsRevision
 
-    static let currentDefaultsRevision = 2
+    static let currentDefaultsRevision = 3
+    static let pointCount = 5
+    static let temperatureRange = 20.0...95.0
+    static let defaultPoints = [
+        FanCurvePoint(temperature: 40, duty: 30),
+        FanCurvePoint(temperature: 45, duty: 48),
+        FanCurvePoint(temperature: 50, duty: 65),
+        FanCurvePoint(temperature: 55, duty: 83),
+        FanCurvePoint(temperature: 60, duty: 100)
+    ]
 
-    var drivesRadiator: Bool { radiatorFollows ?? true }
+    var drivesRadiator: Bool { radiatorFollows ?? false }
+    var isSmooth: Bool { smooth ?? true }
+    var curvePoints: [FanCurvePoint] { points ?? Self.defaultPoints }
+    var followsAnything: Bool { enabled || drivesRadiator }
 
-    /// A curve still on the old defaults (40°C 35% → 80°C 100%, never edited)
-    /// moves to the current defaults, keeping its on/off state. An edited curve
-    /// keeps its points. Either way it is marked, so this runs once per curve.
+    /// Brings a curve saved by an older version to the current form, once.
+    /// Before 0.5.0: an untouched 40°C 35% → 80°C 100% line takes the 0.5.0
+    /// defaults. Before 0.6.0: the line becomes five points (the 0.5.0 defaults
+    /// become the smooth default points; an edited line keeps its shape with
+    /// straight segments), and the radiator follows only if it did so before,
+    /// which required the NZXT curve to be on.
     mutating func migrateLegacyDefaults() -> Bool {
-        guard defaultsRevision == nil else { return false }
-        if coolTemperature == 40, hotTemperature == 80, minimumDuty == 35, maximumDuty == 100,
-           plateauTemperature == nil {
-            var current = FanCurveSettings()
-            current.enabled = enabled
-            current.radiatorFollows = radiatorFollows
-            self = current
+        let revision = defaultsRevision ?? 1
+        guard revision < Self.currentDefaultsRevision else { return false }
+        if revision < 2, coolTemperature == 40, hotTemperature == 80, minimumDuty == 35,
+           maximumDuty == 100, plateauTemperature == nil {
+            coolTemperature = 40; hotTemperature = 60; minimumDuty = 50; maximumDuty = 100
+            plateauTemperature = 55; plateauDuty = 75
+        }
+        if revision < 3 {
+            // 0.5.x saved no value for a radiator that followed by default.
+            radiatorFollows = enabled && (radiatorFollows ?? true)
+            if isLegacyDefault {
+                points = Self.defaultPoints
+                smooth = true
+            } else {
+                points = legacyPoints()
+                smooth = false
+            }
         }
         defaultsRevision = Self.currentDefaultsRevision
         return true
     }
 
-    mutating func sanitize() {
-        coolTemperature = coolTemperature.isFinite ? min(75, max(25, coolTemperature)) : 40
-        hotTemperature = hotTemperature.isFinite ? min(90, max(coolTemperature + 5, hotTemperature)) : 60
-        minimumDuty = min(100, max(30, minimumDuty))
-        maximumDuty = min(100, max(minimumDuty, maximumDuty))
-        if let knee = plateauTemperature {
-            plateauTemperature = knee.isFinite ? min(hotTemperature - 1, max(coolTemperature + 1, knee)) : 55
-            plateauDuty = min(maximumDuty, max(minimumDuty, plateauDuty ?? 75))
-        } else {
-            plateauDuty = nil
+    private var isLegacyDefault: Bool {
+        coolTemperature == 40 && hotTemperature == 60 && minimumDuty == 50 && maximumDuty == 100 &&
+            plateauTemperature == 55 && plateauDuty == 75
+    }
+
+    private func legacyPoints() -> [FanCurvePoint] {
+        let cool = coolTemperature.isFinite ? coolTemperature : 40
+        let hot = hotTemperature.isFinite ? max(cool + 4, hotTemperature) : max(cool + 4, 60)
+        if let knee = plateauTemperature, knee.isFinite, let kneeDuty = plateauDuty, knee > cool, knee < hot {
+            let middle = ((cool + knee) / 2).rounded()
+            let hold = max(knee, hot - 1)
+            return [
+                FanCurvePoint(temperature: cool, duty: minimumDuty),
+                FanCurvePoint(temperature: middle, duty: (minimumDuty + kneeDuty) / 2),
+                FanCurvePoint(temperature: knee, duty: kneeDuty),
+                FanCurvePoint(temperature: hold, duty: kneeDuty),
+                FanCurvePoint(temperature: hot, duty: maximumDuty)
+            ]
         }
+        return (0..<Self.pointCount).map { index in
+            let fraction = Double(index) / Double(Self.pointCount - 1)
+            return FanCurvePoint(
+                temperature: (cool + fraction * (hot - cool)).rounded(),
+                duty: Int((Double(minimumDuty) + fraction * Double(maximumDuty - minimumDuty)).rounded())
+            )
+        }
+    }
+
+    mutating func sanitize() {
+        points = Self.sanitized(points)
+        if smooth == nil { smooth = true }
+    }
+
+    /// Five points in rising temperature (at least 1°C apart, 20–95°C) with
+    /// non-decreasing duty (30–100%). Anything else falls back to the defaults.
+    static func sanitized(_ points: [FanCurvePoint]?) -> [FanCurvePoint] {
+        guard let points, points.count == pointCount,
+              points.allSatisfy({ $0.temperature.isFinite }) else { return defaultPoints }
+        var result = points.sorted { $0.temperature < $1.temperature }
+        let low = temperatureRange.lowerBound, high = temperatureRange.upperBound
+        for index in result.indices {
+            let floor = index == 0 ? low : result[index - 1].temperature + 1
+            let ceiling = high - Double(pointCount - 1 - index)
+            result[index].temperature = min(ceiling, max(floor, result[index].temperature.rounded()))
+            let dutyFloor = index == 0 ? 30 : result[index - 1].duty
+            result[index].duty = min(100, max(dutyFloor, result[index].duty))
+        }
+        return result
+    }
+
+    /// Moves one point, kept between its neighbours: its temperature stays at
+    /// least 1°C from theirs and its duty between their duties.
+    mutating func movePoint(_ index: Int, temperature: Double? = nil, duty: Int? = nil) {
+        var result = curvePoints
+        guard result.indices.contains(index) else { return }
+        let low = index == 0 ? Self.temperatureRange.lowerBound : result[index - 1].temperature + 1
+        let high = index == result.count - 1 ? Self.temperatureRange.upperBound : result[index + 1].temperature - 1
+        if let temperature, temperature.isFinite {
+            result[index].temperature = min(high, max(low, temperature.rounded()))
+        }
+        if let duty {
+            let dutyLow = index == 0 ? 30 : result[index - 1].duty
+            let dutyHigh = index == result.count - 1 ? 100 : result[index + 1].duty
+            result[index].duty = min(dutyHigh, max(dutyLow, duty))
+        }
+        points = result
     }
 
     func duty(for temperature: Double?) -> Int {
-        guard let temperature, temperature.isFinite else { return 100 }
-        if temperature >= 90 { return 100 }
-        if let knee = plateauTemperature, let kneeDuty = plateauDuty {
-            if temperature >= hotTemperature { return maximumDuty }
-            if temperature >= knee { return kneeDuty }
-            return Self.interpolate(temperature, from: (coolTemperature, minimumDuty), to: (knee, kneeDuty))
-        }
-        return Self.interpolate(temperature, from: (coolTemperature, minimumDuty), to: (hotTemperature, maximumDuty))
+        guard let temperature, temperature.isFinite,
+              temperature < FanControlConstants.maximumTemperature else { return 100 }
+        return Int(exactDuty(for: temperature).rounded())
     }
 
-    private static func interpolate(_ temperature: Double, from low: (Double, Int), to high: (Double, Int)) -> Int {
-        let fraction = min(1, max(0, (temperature - low.0) / max(1, high.0 - low.0)))
-        return Int((Double(low.1) + fraction * Double(high.1 - low.1)).rounded())
+    /// The curve before rounding, for drawing. Below the first point it holds
+    /// the first duty and above the last point the last duty.
+    func exactDuty(for temperature: Double) -> Double {
+        let points = Self.sanitized(self.points)
+        guard let first = points.first, let last = points.last else { return 100 }
+        if temperature <= first.temperature { return Double(first.duty) }
+        if temperature >= last.temperature { return Double(last.duty) }
+        var index = 0
+        while temperature > points[index + 1].temperature { index += 1 }
+        let start = points[index], end = points[index + 1]
+        let width = end.temperature - start.temperature
+        let u = (temperature - start.temperature) / width
+        let y0 = Double(start.duty), y1 = Double(end.duty)
+        guard isSmooth else { return y0 + u * (y1 - y0) }
+        let slopes = Self.tangents(points)
+        let u2 = u * u, u3 = u2 * u
+        let value = (2 * u3 - 3 * u2 + 1) * y0 + (u3 - 2 * u2 + u) * width * slopes[index] +
+            (-2 * u3 + 3 * u2) * y1 + (u3 - u2) * width * slopes[index + 1]
+        return min(max(value, min(y0, y1)), max(y0, y1))
+    }
+
+    // Fritsch–Carlson tangents: the curve never overshoots a point's duty.
+    private static func tangents(_ points: [FanCurvePoint]) -> [Double] {
+        let count = points.count
+        var secants: [Double] = []
+        for index in 0..<(count - 1) {
+            secants.append(Double(points[index + 1].duty - points[index].duty) /
+                (points[index + 1].temperature - points[index].temperature))
+        }
+        var slopes = Array(repeating: 0.0, count: count)
+        slopes[0] = secants[0]
+        slopes[count - 1] = secants[count - 2]
+        for index in 1..<(count - 1) {
+            slopes[index] = secants[index - 1] * secants[index] <= 0 ? 0 : (secants[index - 1] + secants[index]) / 2
+        }
+        for index in 0..<(count - 1) {
+            if secants[index] == 0 {
+                slopes[index] = 0
+                slopes[index + 1] = 0
+                continue
+            }
+            let a = slopes[index] / secants[index], b = slopes[index + 1] / secants[index]
+            let length = a * a + b * b
+            if length > 9 {
+                let tau = 3 / length.squareRoot()
+                slopes[index] = tau * a * secants[index]
+                slopes[index + 1] = tau * b * secants[index]
+            }
+        }
+        return slopes
     }
 }
 

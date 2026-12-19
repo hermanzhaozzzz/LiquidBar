@@ -457,7 +457,7 @@ final class AppModel: ObservableObject {
         let frozenDuties = lastCurveDuties ?? (0..<3).map { channel in
             min(100, max(30, snapshot.fanDuty[channel] ?? Int(fanTargets[channel].rounded())))
         }
-        disableCurve()
+        disableNZXTCurve()
         if settingsStore.value.linkedFans {
             fanTargets = Array(repeating: fanTargets[index], count: 3)
             applyManualState()
@@ -484,7 +484,9 @@ final class AppModel: ObservableObject {
     func applyPreset(_ id: PresetID) {
         guard let preset = settingsStore.value.presets[id], !busy, !motherboardBusy else { return }
         let duties = settingsStore.value.fanDuties(base: preset.fanDuty)
-        disableCurve()
+        // A preset sets both NZXT and the radiator by hand.
+        disableNZXTCurve()
+        if radiatorMappingConfirmed { leaveRadiatorCurve() }
         emergencyBoostActive = false
         fanTargetsEdited = false
         fanTargets = Array(repeating: Double(preset.fanDuty), count: 3)
@@ -835,9 +837,8 @@ final class AppModel: ObservableObject {
         settingsStore.value.fanCurve = curve
         objectWillChange.send()
         lastCurveDuty = nil
-        curveDamper.reset()
-        lastRadiatorCurveDuty = nil
-        lastRadiatorCurveWrite = .distantPast
+        // The radiator keeps its own place on the curve when it follows it.
+        if !curve.drivesRadiator { curveDamper.reset() }
         if enabled { settingsStore.value.lastPreset = nil }
         Task {
             if enabled {
@@ -870,28 +871,58 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func disableCurve() {
+    private func disableNZXTCurve() {
         if settingsStore.value.fanCurve?.enabled == true {
             settingsStore.value.fanCurve?.enabled = false
         }
         lastCurveDuty = nil
         lastCurveDuties = nil
-        curveDamper.reset()
-        lastRadiatorCurveDuty = nil
-        lastRadiatorCurveWrite = .distantPast
+        if settingsStore.value.fanCurve?.drivesRadiator != true { curveDamper.reset() }
     }
 
-    // A manual radiator command while the curve drives the radiator leaves the
-    // curve, as dragging an NZXT slider does; the NZXT fans keep their duty.
-    private func leaveCurveForRadiator() {
-        guard let curve = settingsStore.value.fanCurve, curve.enabled, curve.drivesRadiator else { return }
-        AppLogger.shared.log("manual radiator command leaves the curve")
-        if snapshot.hasSmart { setCurveEnabled(false) } else { disableCurve() }
+    // A manual or motherboard command for the radiator takes only the radiator
+    // off the curve; the NZXT fans keep their own mode.
+    private func leaveRadiatorCurve() {
+        guard settingsStore.value.fanCurve?.drivesRadiator == true else { return }
+        settingsStore.value.fanCurve?.radiatorFollows = false
+        AppLogger.shared.log("radiator leaves the curve")
+        lastRadiatorCurveDuty = nil
+        lastRadiatorCurveWrite = .distantPast
+        if settingsStore.value.fanCurve?.enabled != true { curveDamper.reset() }
+    }
+
+    /// Puts the radiator on the curve. The NZXT fans keep their own mode.
+    func setRadiatorFollowsCurve() {
+        guard radiatorMappingConfirmed, !motherboardBusy else { return }
+        var curve = settingsStore.value.fanCurve ?? FanCurveSettings()
+        guard !curve.drivesRadiator else { return }
+        curve.radiatorFollows = true
+        settingsStore.value.fanCurve = curve
+        settingsStore.value.lastPreset = nil
+        radiatorTargetEdited = false
+        lastRadiatorCurveDuty = nil
+        lastRadiatorCurveWrite = .distantPast
+        AppLogger.shared.log("radiator follows the curve")
+        Task { await updateAutomaticControls() }
+    }
+
+    /// Saves an edited curve and applies it at once, without waiting for the
+    /// ramp-down hold, to every channel that follows it.
+    func updateCurvePoints(_ points: [FanCurvePoint], smooth: Bool) {
+        var curve = settingsStore.value.fanCurve ?? FanCurveSettings()
+        curve.points = FanCurveSettings.sanitized(points)
+        curve.smooth = smooth
+        guard curve != settingsStore.value.fanCurve else { return }
+        settingsStore.value.fanCurve = curve
+        lastCurveDuty = nil
+        curveDamper.reset()
+        guard curve.followsAnything else { return }
+        Task { await updateAutomaticControls() }
     }
 
     func updateAutomaticControls() async {
         guard !busy, !suspended else { return }
-        if let curve = settingsStore.value.fanCurve, curve.enabled {
+        if let curve = settingsStore.value.fanCurve, curve.followsAnything {
             let temperature = ThermalPolicy.freshReading(cpuTemperature, sampledAt: cpuReadAt)
             let target = severity == .critical ? 100 : curve.duty(for: temperature)
             let duty = curveDamper.next(target: target, temperature: temperature)
@@ -930,7 +961,7 @@ final class AppModel: ObservableObject {
     // polling already renews the service lease.
     private func updateCurveRadiator(base: Int, temperature: Double?) async {
         // A slider being dragged is the user's; committing it leaves the curve.
-        guard canControlRadiator, !radiatorTargetEdited else { return }
+        guard settingsStore.value.fanCurve?.drivesRadiator == true, canControlRadiator, !radiatorTargetEdited else { return }
         let duty = FanCurveSettings.radiatorDuty(base: base, temperature: temperature)
         let due = Date().timeIntervalSince(lastRadiatorCurveWrite) >= 4
         // After a failed write (no confirmed duty) retries wait as long as drift does.
@@ -939,7 +970,7 @@ final class AppModel: ObservableObject {
         guard changed || (drifted && due) else { return }
         lastRadiatorCurveWrite = Date()
         let ok = await writeMotherboard(.cpu, target: Double(duty), keepsPreset: true)
-        guard settingsStore.value.fanCurve?.enabled == true else { return }
+        guard settingsStore.value.fanCurve?.drivesRadiator == true else { return }
         if ok {
             if lastRadiatorCurveDuty != duty { AppLogger.shared.log("curve radiator \(duty)") }
             lastRadiatorCurveDuty = duty
@@ -1116,11 +1147,12 @@ final class AppModel: ObservableObject {
         return motherboardSnapshot?.fans.first { $0.index == index }
     }
 
-    /// The curve, not BIOS, sets CPU_FAN: it is on, drives the radiator, and the header is out of motherboard auto.
-    var radiatorFollowsCurve: Bool {
-        guard let curve = settingsStore.value.fanCurve, curve.enabled, curve.drivesRadiator,
-              radiatorMappingConfirmed, let fan = radiatorFan else { return false }
-        return !(radiatorAutomaticOverride ?? fan.automatic)
+    enum RadiatorMode { case curve, manual, motherboard }
+
+    /// Who sets CPU_FAN as the user chose it: the curve, a fixed duty, or BIOS.
+    var radiatorMode: RadiatorMode {
+        if settingsStore.value.fanCurve?.drivesRadiator == true { return .curve }
+        return radiatorAutomaticOverride ?? radiatorFan?.automatic ?? true ? .motherboard : .manual
     }
 
     var canControlRadiator: Bool {
@@ -1248,7 +1280,7 @@ final class AppModel: ObservableObject {
     func applyMotherboard(_ role: MotherboardFanRole) async {
         if role == .cpu, !motherboardBusy, motherboardCPUTarget.isFinite,
            (30...100).contains(motherboardCPUTarget) {
-            leaveCurveForRadiator()
+            leaveRadiatorCurve()
         }
         await writeMotherboard(role, target: role == .cpu ? motherboardCPUTarget : motherboardPumpTarget)
     }
@@ -1328,7 +1360,7 @@ final class AppModel: ObservableObject {
     }
 
     func restoreRadiatorAutomatic() async {
-        if !motherboardBusy { leaveCurveForRadiator() }
+        if !motherboardBusy { leaveRadiatorCurve() }
         if !usesTemporaryMotherboardControl {
             guard !motherboardBusy else { return }
             motherboardBusy = true

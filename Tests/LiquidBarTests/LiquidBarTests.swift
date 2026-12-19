@@ -122,47 +122,89 @@ func legacySettingsPreservePreferencesAcrossNewControls() throws {
     #expect(decoded.motherboardMapping?.confirmed != true)
 }
 
+private let straightLine = [
+    FanCurvePoint(temperature: 40, duty: 50),
+    FanCurvePoint(temperature: 45, duty: 62),
+    FanCurvePoint(temperature: 50, duty: 75),
+    FanCurvePoint(temperature: 55, duty: 87),
+    FanCurvePoint(temperature: 60, duty: 100)
+]
+
 @Test
-func fanCurveInterpolatesAndFailsToFullSpeed() {
-    var curve = FanCurveSettings(enabled: true, coolTemperature: 40, hotTemperature: 80, minimumDuty: 40, maximumDuty: 100)
-    curve.plateauTemperature = nil
-    #expect(curve.duty(for: 30) == 40)
-    #expect(curve.duty(for: 60) == 70)
-    #expect(curve.duty(for: 85) == 100)
+func defaultFivePointCurveIsSmoothAndReachesFullSpeedAtSixtyDegrees() {
+    let curve = FanCurveSettings(enabled: true)
+    #expect(curve.curvePoints == FanCurveSettings.defaultPoints)
+    #expect(curve.isSmooth)
+    #expect(curve.duty(for: 35) == 30)
+    #expect(curve.duty(for: 40) == 30)
+    #expect(curve.duty(for: 48) == 58)
+    #expect(curve.duty(for: 52) == 72)
+    #expect(curve.duty(for: 55) == 83)
+    #expect(curve.duty(for: 59) == 97)
+    #expect(curve.duty(for: 60) == 100)
+    #expect(curve.duty(for: 70) == 100)
     #expect(curve.duty(for: nil) == 100)
     #expect(curve.duty(for: .nan) == 100)
-    var invalid = FanCurveSettings(enabled: true, coolTemperature: 80, hotTemperature: 30, minimumDuty: 90, maximumDuty: 40)
-    invalid.sanitize()
-    #expect(invalid.hotTemperature > invalid.coolTemperature)
-    #expect(invalid.maximumDuty >= invalid.minimumDuty)
+    // The smooth curve rises steadily and stays between neighbouring points.
+    var previous = 0.0
+    for step in 0...40 {
+        let temperature = 40 + Double(step) * 0.5
+        let value = curve.exactDuty(for: temperature)
+        #expect(value >= previous)
+        #expect((30...100).contains(value))
+        previous = value
+    }
+    var straight = curve
+    straight.smooth = false
+    #expect(straight.duty(for: 52) == 72)
 }
 
 @Test
-func defaultFanCurveHoldsPlateauThenReachesFullSpeedAtSixtyDegrees() {
-    let curve = FanCurveSettings(enabled: true)
-    #expect(curve.duty(for: 35) == 50)
-    #expect(curve.duty(for: 49) == 65)
-    #expect(curve.duty(for: 55) == 75)
-    #expect(curve.duty(for: 59.9) == 75)
-    #expect(curve.duty(for: 60) == 100)
-    #expect(curve.duty(for: 61) == 100)
-    // Sanitizing keeps the plateau inside the curve.
-    var odd = FanCurveSettings(enabled: true, coolTemperature: 40, hotTemperature: 60, minimumDuty: 50, maximumDuty: 90,
-                               plateauTemperature: 70, plateauDuty: 95)
-    odd.sanitize()
-    #expect(odd.plateauTemperature == 59)
-    #expect(odd.plateauDuty == 90)
-    var off = FanCurveSettings(enabled: true)
-    off.plateauTemperature = nil
-    off.sanitize()
-    #expect(off.plateauDuty == nil)
-    #expect(off.duty(for: 50) == 75)
+func curveAboveItsLastPointHoldsUntilTheSeventyFiveDegreeGuard() {
+    var curve = FanCurveSettings(enabled: true)
+    curve.points = [
+        FanCurvePoint(temperature: 40, duty: 40),
+        FanCurvePoint(temperature: 50, duty: 50),
+        FanCurvePoint(temperature: 60, duty: 60),
+        FanCurvePoint(temperature: 65, duty: 70),
+        FanCurvePoint(temperature: 70, duty: 80)
+    ]
+    #expect(curve.duty(for: 72) == 80)
+    #expect(curve.duty(for: 74.9) == 80)
+    #expect(curve.duty(for: 75) == 100)
+}
+
+@Test
+func curvePointsStayOrderedWhenSanitizedOrMoved() {
+    let messy = [
+        FanCurvePoint(temperature: 60, duty: 40),
+        FanCurvePoint(temperature: 40, duty: 90),
+        FanCurvePoint(temperature: 40, duty: 20),
+        FanCurvePoint(temperature: 99, duty: 120),
+        FanCurvePoint(temperature: 50, duty: 60)
+    ]
+    let clean = FanCurveSettings.sanitized(messy)
+    #expect(clean.map(\.temperature) == [40, 41, 50, 60, 95])
+    #expect(clean.map(\.duty) == [90, 90, 90, 90, 100])
+    #expect(FanCurveSettings.sanitized(Array(messy.prefix(3))) == FanCurveSettings.defaultPoints)
+    #expect(FanCurveSettings.sanitized([FanCurvePoint(temperature: .nan, duty: 50)] + messy.prefix(4)) == FanCurveSettings.defaultPoints)
+
+    var curve = FanCurveSettings()
+    curve.movePoint(2, temperature: 70, duty: 99)
+    #expect(curve.curvePoints[2] == FanCurvePoint(temperature: 54, duty: 83))
+    curve.movePoint(0, temperature: 10, duty: 10)
+    #expect(curve.curvePoints[0] == FanCurvePoint(temperature: 20, duty: 30))
+    curve.movePoint(4, temperature: 120, duty: 100)
+    #expect(curve.curvePoints[4].temperature == 95)
+    curve.movePoint(7, duty: 40)
+    #expect(curve.curvePoints.count == 5)
 }
 
 @Test
 func fanCurveDamperRampsUpAtOnceAndDownSlowly() {
     var curve = FanCurveSettings(enabled: true)
-    curve.plateauTemperature = nil // a straight 40–60°C line makes each step visible
+    curve.points = straightLine // a straight 40–60°C line makes each step visible
+    curve.smooth = false
     var damper = FanCurveDamper()
     let start = Date()
     #expect(damper.next(target: curve.duty(for: 50), temperature: 50, now: start) == 75)
@@ -171,10 +213,10 @@ func fanCurveDamperRampsUpAtOnceAndDownSlowly() {
     // Falling back by less than 3°C holds full speed.
     #expect(damper.next(target: curve.duty(for: 59.5), temperature: 59.5, now: start.addingTimeInterval(2)) == 100)
     // A 3°C drop from the anchor releases at once.
-    #expect(damper.next(target: curve.duty(for: 59), temperature: 59, now: start.addingTimeInterval(3)) == 98)
+    #expect(damper.next(target: curve.duty(for: 59), temperature: 59, now: start.addingTimeInterval(3)) == 97)
     // A small dip below the new anchor waits for the 10-second hold.
-    #expect(damper.next(target: curve.duty(for: 58), temperature: 58, now: start.addingTimeInterval(4)) == 98)
-    #expect(damper.next(target: curve.duty(for: 58), temperature: 58, now: start.addingTimeInterval(13)) == 98)
+    #expect(damper.next(target: curve.duty(for: 58), temperature: 58, now: start.addingTimeInterval(4)) == 97)
+    #expect(damper.next(target: curve.duty(for: 58), temperature: 58, now: start.addingTimeInterval(13)) == 97)
     #expect(damper.next(target: curve.duty(for: 58), temperature: 58, now: start.addingTimeInterval(14)) == 95)
     // Missing data passes the curve's full-speed fallback through.
     #expect(damper.next(target: curve.duty(for: nil), temperature: nil, now: start.addingTimeInterval(15)) == 100)
@@ -434,37 +476,45 @@ func lightingDraftKeepsNewerEditsAndFollowsOtherControls() {
 }
 
 @Test @MainActor
-func untouchedLegacyCurveMigratesToNewDefaultsOnce() throws {
+func savedCurvesMigrateToFivePointsOnce() throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: directory) }
     let file = directory.appendingPathComponent("settings.json")
-    func write(_ curve: String) throws {
+    func load(_ curve: String) throws -> FanCurveSettings {
         var json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(AppSettings())) as? [String: Any])
         json["fanCurve"] = try JSONSerialization.jsonObject(with: Data(curve.utf8))
         try JSONSerialization.data(withJSONObject: json).write(to: file)
+        return try #require(SettingsStore(baseDirectory: directory).value.fanCurve)
     }
 
-    try write(#"{"enabled":true,"coolTemperature":40,"hotTemperature":80,"minimumDuty":35,"maximumDuty":100}"#)
-    let migrated = try #require(SettingsStore(baseDirectory: directory).value.fanCurve)
-    #expect(migrated.enabled)
-    #expect(migrated.hotTemperature == 60 && migrated.minimumDuty == 50)
-    #expect(migrated.plateauTemperature == 55 && migrated.plateauDuty == 75)
-    #expect(migrated.defaultsRevision == FanCurveSettings.currentDefaultsRevision)
+    // A pre-0.5.0 default curve takes the smooth default points; its radiator
+    // followed the curve by default, so it keeps following it.
+    let legacy = try load(#"{"enabled":true,"coolTemperature":40,"hotTemperature":80,"minimumDuty":35,"maximumDuty":100}"#)
+    #expect(legacy.enabled && legacy.drivesRadiator)
+    #expect(legacy.curvePoints == FanCurveSettings.defaultPoints && legacy.isSmooth)
+    #expect(legacy.defaultsRevision == FanCurveSettings.currentDefaultsRevision)
     // Saved once, so the next launch reads the new curve as is.
-    #expect(SettingsStore(baseDirectory: directory).value.fanCurve == migrated)
+    #expect(SettingsStore(baseDirectory: directory).value.fanCurve == legacy)
 
-    // An edited curve keeps its points and is only marked.
-    try write(#"{"enabled":false,"coolTemperature":45,"hotTemperature":70,"minimumDuty":40,"maximumDuty":100}"#)
-    let edited = try #require(SettingsStore(baseDirectory: directory).value.fanCurve)
-    #expect(edited.hotTemperature == 70 && edited.minimumDuty == 40)
-    #expect(edited.plateauTemperature == nil)
-    #expect(edited.defaultsRevision == FanCurveSettings.currentDefaultsRevision)
+    // The 0.5.0 defaults with the NZXT curve off: the radiator did not follow.
+    let current = try load(#"{"enabled":false,"coolTemperature":40,"hotTemperature":60,"minimumDuty":50,"maximumDuty":100,"plateauTemperature":55,"plateauDuty":75,"defaultsRevision":2}"#)
+    #expect(!current.enabled && !current.drivesRadiator)
+    #expect(current.curvePoints == FanCurveSettings.defaultPoints)
 
-    // After migration, choosing the old values with the plateau off is respected.
-    var chosen = FanCurveSettings(enabled: true, coolTemperature: 40, hotTemperature: 80, minimumDuty: 35, maximumDuty: 100)
-    chosen.plateauTemperature = nil
-    let changed = chosen.migrateLegacyDefaults()
+    // An edited straight line keeps its shape as five straight segments.
+    let line = try load(#"{"enabled":true,"radiatorFollows":false,"coolTemperature":45,"hotTemperature":70,"minimumDuty":40,"maximumDuty":100}"#)
+    #expect(line.curvePoints.map(\.temperature) == [45, 51, 58, 64, 70])
+    #expect(line.curvePoints.map(\.duty) == [40, 55, 70, 85, 100])
+    #expect(!line.isSmooth && !line.drivesRadiator)
+
+    // An edited plateau keeps its level stretch.
+    let plateau = try load(#"{"enabled":true,"coolTemperature":40,"hotTemperature":65,"minimumDuty":45,"maximumDuty":100,"plateauTemperature":50,"plateauDuty":70,"defaultsRevision":2}"#)
+    #expect(plateau.curvePoints.map(\.temperature) == [40, 45, 50, 64, 65])
+    #expect(plateau.curvePoints.map(\.duty) == [45, 57, 70, 70, 100])
+    #expect(plateau.drivesRadiator)
+
+    var settled = FanCurveSettings()
+    let changed = settled.migrateLegacyDefaults()
     #expect(!changed)
-    #expect(chosen.plateauTemperature == nil)
 }

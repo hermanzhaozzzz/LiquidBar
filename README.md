@@ -45,20 +45,29 @@ with NCT6798D. LiquidBar does not change the BIOS PWM/DC mode.
 - Targets and measured RPM/duty are separate. Manual presets disable the Smart
   CPU-temperature curve. This software curve is not uploaded to the controller
   as an autonomous curve.
-- The default curve climbs from 50% at 40°C to 75% at 55°C, holds 75% up to
-  60°C, and runs at 100% from 60°C. The plateau can be adjusted or turned off in
-  Settings. Speed rises at once; it drops only after the CPU cools 3°C below the
-  temperature that set the current duty, or after the curve has asked for less
-  for 10 seconds, so brief Ryzen Tctl spikes do not toggle the fans. A saved curve
-  still on the old defaults (40°C 35% → 80°C 100%) moves to these defaults once,
-  keeping its on/off state; an edited curve keeps its points and has no plateau
-  until it is turned on.
-- Each controllable cooling row shows its current mode. Dragging a slider switches
-  that channel to manual. The radiator switch reads "Motherboard auto" when on;
-  when off it reads "Curve" while the LiquidBar curve drives the radiator and
-  "Manual" otherwise. Flipping it leaves the curve. The three NZXT channels share the software CPU curve, so their auto
-  switch is group-level. GPU fans stay monitoring-only because macOS has no
-  verified restorable write interface.
+- The panel has two tabs, Cooling and Lighting. On the Cooling tab the left
+  column holds the temperature readings, the trend chart and the temperature
+  curve; the right column holds presets, NZXT, the motherboard radiator and the GPU.
+- The temperature curve has five points. Drag them on the chart, or type each
+  point's temperature and duty below it; temperatures rise from point to point
+  and no duty is lower than the one before. The defaults are 40°C 30%, 45°C 48%,
+  50°C 65%, 55°C 83% and 60°C 100%, an even climb, joined by a smooth curve that never goes
+  beyond its neighbouring points; turn Smooth off for straight segments. Below
+  point 1 the fans use point 1's duty and above point 5 point 5's; at 75°C or
+  without a CPU reading they run at full speed. A dashed line and dot follow the
+  live CPU temperature. Speed rises at once; it drops only after the CPU cools
+  3°C below the temperature that set the current duty, or after the curve has
+  asked for less for 10 seconds, so brief Ryzen Tctl spikes do not toggle the
+  fans. On upgrade the 0.5.x default curve becomes these five points; an edited
+  curve becomes five points joined by straight segments, keeping its shape.
+- NZXT and the radiator each have their own Control choice, independent of each
+  other. NZXT offers Temperature curve or Manual; Motherboard auto is shown greyed
+  out because the NZXT controller is on USB, out of the motherboard's reach. The
+  radiator offers Temperature curve, Manual and Motherboard auto. Dragging a
+  slider switches only that channel to manual. Each row's tag names its source:
+  Curve, Manual or Motherboard auto. The pump reads "Fixed speed · read only" and
+  the GPU fan "GPU auto · read only", because macOS has no verified restorable
+  write interface for it.
 - An armed Smart curve renews a 15-second helper lease. Lost updates, parent EOF
   or normal termination trigger a best-effort full-speed request on all three
   channels. Explicitly switching the curve off freezes the current curve duty as
@@ -66,10 +75,8 @@ with NCT6798D. LiquidBar does not change the BIOS PWM/DC mode.
   presets instead apply their chosen targets. USB failure, a hung driver or a
   forcibly killed helper can prevent this fallback, so physical verification
   remains necessary.
-- Lighting is configured in Settings. Settings → Lighting → **Show color groups
-  in the panel** turns the menu-bar panel into two columns: speed and status on
-  the left, all lighting color groups on the right. Changes apply automatically.
-  The right column starts with an **All lighting** card that applies color,
+- Lighting is set on the panel's Lighting tab, and also in Settings. Changes
+  apply automatically. The **All lighting** card applies color,
   effect and brightness to every group; each group can then be adjusted
   separately. Selecting a channel shows its saved settings and writes nothing until
   you change them. A group with a single channel does not offer “All channels”.
@@ -85,12 +92,10 @@ with NCT6798D. LiquidBar does not change the BIOS PWM/DC mode.
   motherboard keeps the radiator, and a preset is highlighted only while the
   radiator matches it. With the persistent fan service, a CPU at 75°C or above
   accepts and keeps only 100%; lower manual values return to motherboard control.
-  The software Smart
-  temperature curve also drives the radiator by default (Settings → Radiator fan
-  follows curve): CPU_FAN uses the same duty within 30–100%, and 100% at 75°C or
-  without CPU data. While the curve is on, dragging the radiator slider or
-  returning the radiator to motherboard control leaves the whole curve; the NZXT
-  fans keep their current duty. AIO_PUMP is monitoring-only in the panel.
+  With the radiator on Temperature curve, CPU_FAN uses the same curve within
+  30–100%, and 100% at 75°C or without CPU data. Switching the radiator to manual
+  or Motherboard auto affects only the radiator; NZXT keeps its own mode. A preset
+  switches both to manual. AIO_PUMP is monitoring-only in the panel.
 - An independent worker attempts to restore only the motherboard channels it
   overrides after app exit, lost heartbeat or pipe closure. Restoration failures
   are reported, and quitting then asks for confirmation. This cannot cover kernel crashes, power loss or SIGKILL of the

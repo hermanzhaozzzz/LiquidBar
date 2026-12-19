@@ -334,73 +334,109 @@ private struct CoolingRig {
     #expect(FanCurveSettings.radiatorDuty(base: 80, temperature: 75) == 100)
     #expect(FanCurveSettings.radiatorDuty(base: 80, temperature: nil) == 100)
     #expect(FanCurveSettings.radiatorDuty(base: 80, temperature: .nan) == 100)
-    let old = try? JSONDecoder().decode(FanCurveSettings.self, from: Data(
+    // A curve saved without the radiator choice does not drive it until migrated.
+    var old = try? JSONDecoder().decode(FanCurveSettings.self, from: Data(
         #"{"enabled":true,"coolTemperature":40,"hotTemperature":80,"minimumDuty":35,"maximumDuty":100}"#.utf8))
+    #expect(old?.drivesRadiator == false)
+    _ = old?.migrateLegacyDefaults()
     #expect(old?.drivesRadiator == true)
-    #expect(old?.plateauTemperature == nil)
-    #expect(old?.duty(for: 60) == 68)
+    #expect(old?.duty(for: 60) == 100)
+}
+
+private func bothFollow(_ settings: inout AppSettings) {
+    var curve = FanCurveSettings(enabled: true)
+    curve.radiatorFollows = true
+    settings.fanCurve = curve
 }
 
 @Test @MainActor func curveDrivesRadiatorWithTheSameDampedDuty() async throws {
-    let rig = try await CoolingRig { $0.fanCurve = FanCurveSettings(enabled: true) }
-    rig.model.injectCPUTemperature(56)
+    let rig = try await CoolingRig(configure: bothFollow)
+    rig.model.injectCPUTemperature(55)
     await rig.model.updateAutomaticControls()
-    #expect(try rig.radiatorWrites() == [75])
-    #expect(try rig.applied() == [[75, 75, 75]])
-    #expect(rig.model.radiatorFollowsCurve)
+    #expect(try rig.radiatorWrites() == [83])
+    #expect(try rig.applied() == [[83, 83, 83]])
+    #expect(rig.model.radiatorMode == .curve)
     // A steady duty is not rewritten.
     await rig.model.updateAutomaticControls()
-    #expect(try rig.radiatorWrites() == [75])
+    #expect(try rig.radiatorWrites() == [83])
     rig.model.injectCPUTemperature(62)
     await rig.model.updateAutomaticControls()
-    #expect(try rig.radiatorWrites() == [75, 100])
+    #expect(try rig.radiatorWrites() == [83, 100])
     // A small dip holds full speed on the radiator too.
     rig.model.injectCPUTemperature(59.5)
     await rig.model.updateAutomaticControls()
-    #expect(try rig.radiatorWrites() == [75, 100])
+    #expect(try rig.radiatorWrites() == [83, 100])
     #expect(rig.model.radiatorFan?.duty == 100)
     try await rig.close()
 }
 
 @Test @MainActor func radiatorStaysOutOfCurveWhenFollowingIsOff() async throws {
-    let rig = try await CoolingRig {
-        var curve = FanCurveSettings(enabled: true)
-        curve.radiatorFollows = false
-        $0.fanCurve = curve
-    }
-    rig.model.injectCPUTemperature(56)
+    let rig = try await CoolingRig { $0.fanCurve = FanCurveSettings(enabled: true) }
+    rig.model.injectCPUTemperature(55)
     await rig.model.updateAutomaticControls()
-    #expect(try rig.applied() == [[75, 75, 75]])
+    #expect(try rig.applied() == [[83, 83, 83]])
     #expect(try rig.radiatorWrites().isEmpty)
     #expect(rig.model.radiatorFan?.automatic == true)
-    #expect(!rig.model.radiatorFollowsCurve)
+    #expect(rig.model.radiatorMode == .motherboard)
     try await rig.close()
 }
 
-@Test @MainActor func manualRadiatorCommandLeavesCurveAndFreezesNZXT() async throws {
-    let rig = try await CoolingRig { $0.fanCurve = FanCurveSettings(enabled: true) }
-    rig.model.injectCPUTemperature(56)
+@Test @MainActor func radiatorFollowsCurveWhileNZXTStaysManual() async throws {
+    let rig = try await CoolingRig {
+        var curve = FanCurveSettings()
+        curve.radiatorFollows = true
+        $0.fanCurve = curve
+    }
+    let before = try rig.applied().count
+    rig.model.injectCPUTemperature(55)
+    await rig.model.updateAutomaticControls()
+    #expect(try rig.radiatorWrites() == [83])
+    #expect(try rig.applied().count == before)
+    #expect(rig.store.value.fanCurve?.enabled == false)
+    try await rig.close()
+}
+
+@Test @MainActor func manualRadiatorCommandLeavesOnlyTheRadiatorCurve() async throws {
+    let rig = try await CoolingRig(configure: bothFollow)
+    rig.model.injectCPUTemperature(55)
     await rig.model.updateAutomaticControls()
     rig.model.editRadiatorTarget(40)
     // A drag in progress is the user's: the curve does not overwrite it.
     rig.model.injectCPUTemperature(62)
     await rig.model.updateAutomaticControls()
-    #expect(try rig.radiatorWrites() == [75])
-    await rig.model.applyMotherboard(.cpu)
-    try await rig.wait { !rig.model.busy && (try? rig.applied().count) == 3 }
-    #expect(rig.store.value.fanCurve?.enabled == false)
-    #expect(!rig.model.radiatorFollowsCurve)
-    #expect(try rig.radiatorWrites() == [75, 40])
-    // NZXT keeps the last curve duty as its manual target.
+    #expect(try rig.radiatorWrites() == [83])
     #expect(try rig.applied().last == [100, 100, 100])
-    #expect(rig.store.value.manualFanDuty == [100, 100, 100])
+    await rig.model.applyMotherboard(.cpu)
+    #expect(try rig.radiatorWrites() == [83, 40])
+    #expect(rig.model.radiatorMode == .manual)
+    // The NZXT fans stay on the curve.
+    #expect(rig.store.value.fanCurve?.enabled == true)
+    #expect(rig.store.value.fanCurve?.drivesRadiator == false)
+    await rig.model.updateAutomaticControls()
+    #expect(try rig.radiatorWrites() == [83, 40])
 
-    rig.model.setCurveEnabled(true)
-    try await rig.wait { !rig.model.busy && !rig.model.motherboardBusy && (try? rig.radiatorWrites().count) == 3 }
-    #expect(rig.model.radiatorFollowsCurve)
+    // Choosing the curve again puts only the radiator back on it.
+    rig.model.setRadiatorFollowsCurve()
+    try await rig.wait { !rig.model.motherboardBusy && (try? rig.radiatorWrites().count) == 3 }
+    #expect(try rig.radiatorWrites() == [83, 40, 100])
+    #expect(rig.model.radiatorMode == .curve)
+
     await rig.model.restoreRadiatorAutomatic()
-    #expect(rig.store.value.fanCurve?.enabled == false)
     #expect(rig.model.radiatorFan?.automatic == true)
-    #expect(!rig.model.radiatorFollowsCurve)
+    #expect(rig.model.radiatorMode == .motherboard)
+    #expect(rig.store.value.fanCurve?.enabled == true)
+    try await rig.close()
+}
+
+@Test @MainActor func presetTakesBothNZXTAndRadiatorOffTheCurve() async throws {
+    let rig = try await CoolingRig(configure: bothFollow)
+    rig.model.applyPreset(.performance)
+    try await rig.wait {
+        !rig.model.busy && !rig.model.motherboardBusy && (try? rig.radiatorWrites().count) == 1
+    }
+    #expect(try rig.radiatorWrites() == [80])
+    #expect(rig.store.value.fanCurve?.enabled == false)
+    #expect(rig.store.value.fanCurve?.drivesRadiator == false)
+    #expect(rig.model.radiatorMode == .manual)
     try await rig.close()
 }

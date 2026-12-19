@@ -319,29 +319,62 @@ struct EffectChip: View {
 
 
 
-struct ModeSwitch: View {
-    @Binding var isAutomatic: Bool
+struct ControlModeOption: Identifiable {
+    let id: String
+    let title: String
     var enabled = true
-    var automaticLabel: String?
-    var manualLabel: String?
-    var manualColor: Color = Theme.secondaryInk
-    let onToggle: (Bool) -> Void
+    var help: String?
+}
+
+/// A segmented choice of who controls a device. An option that does not apply
+/// to the device stays visible but greyed out, with its reason as help.
+struct ControlModePicker: View {
+    let options: [ControlModeOption]
+    let selection: String
+    var enabled = true
+    var fillsWidth = false
+    let onSelect: (String) -> Void
 
     var body: some View {
-        HStack(spacing: 4) {
-            Text(isAutomatic ? automaticLabel ?? L10n.text("automatic") : manualLabel ?? L10n.text("manual"))
-                .font(.system(size: 9, weight: .semibold))
-                .foregroundStyle(isAutomatic ? Theme.cool : manualColor)
-            Toggle("", isOn: Binding(
-                get: { isAutomatic },
-                set: { onToggle($0) }
-            ))
-            .labelsHidden()
-            .toggleStyle(.switch)
-            .controlSize(.mini)
-            .tint(Theme.cool)
-            .disabled(!enabled)
+        HStack(spacing: 2) {
+            ForEach(options) { option in
+                let selected = option.id == selection
+                Button { onSelect(option.id) } label: {
+                    HStack(spacing: 3) {
+                        if selected && !fillsWidth {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 8, weight: .bold))
+                        }
+                        Text(option.title)
+                    }
+                        .font(.system(size: fillsWidth ? 12 : 10, weight: selected ? .bold : .regular))
+                        .foregroundStyle(
+                            selected ? Color.white
+                                : option.enabled ? Theme.secondaryInk : Theme.tertiaryInk.opacity(0.6)
+                        )
+                        .lineLimit(1)
+                        .fixedSize()
+                        .frame(maxWidth: fillsWidth ? .infinity : nil)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, fillsWidth ? 5 : 3)
+                        .background(
+                            selected ? Theme.accentFill : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        )
+                        .shadow(color: selected ? Theme.accentFill.opacity(0.35) : .clear, radius: 2, y: 1)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!enabled || !option.enabled || selected)
+                .help(option.help ?? "")
+            }
         }
+        .padding(2)
+        .background(Theme.surfaceMuted, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(Theme.border, lineWidth: 1)
+        )
     }
 }
 
@@ -356,6 +389,7 @@ struct FanControlRow: View {
     var enabled = true
     var mode: String?
     var modeColor: Color = Theme.secondaryInk
+    var valueColor: Color = Theme.accent
     let onCommit: () -> Void
 
     private var rpmText: String {
@@ -387,7 +421,7 @@ struct FanControlRow: View {
                 }
                 Text("\(Int(target.rounded()))%")
                     .font(Typography.numeral(12))
-                    .foregroundStyle(Theme.accent)
+                    .foregroundStyle(valueColor)
                     .lineLimit(1)
                     .fixedSize()
                     .frame(minWidth: 40, alignment: .trailing)

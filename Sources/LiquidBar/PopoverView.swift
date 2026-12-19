@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import FanControlShared
 
 struct PopoverView: View {
     @ObservedObject var model: AppModel
@@ -7,6 +8,10 @@ struct PopoverView: View {
     let openSettings: () -> Void
     let openFanService: () -> Void
     let quit: () -> Void
+
+    enum PanelTab: Hashable { case cooling, lighting }
+
+    @State private var tab: PanelTab = .cooling
 
     var body: some View {
         VStack(spacing: 10) {
@@ -20,47 +25,72 @@ struct PopoverView: View {
                     action: openFanService
                 )
             }
-            HStack(alignment: .top, spacing: 12) {
-                VStack(spacing: 10) {
-                    sensorRow
-                    chartCard
-                    if model.snapshot.hasSmart || model.showRadiatorControl { presetRow }
-                    if model.snapshot.hasSmart { smartCard }
-                    if model.showRadiatorControl { motherboardCard }
-                    if let gpu = model.gpuReading { gpuCard(gpu) }
-                    if !model.snapshot.hasCoolingControl && model.gpuReading == nil { noDevicesCard }
-                }
-                .frame(width: 380)
-                if showLightingColumn {
-                    VStack(spacing: 10) {
-                        if lightingRoles.count > 1 {
-                            LightingAllView(model: model, store: store)
-                        }
-                        if model.snapshot.supports("smart", "lighting") {
-                            LightingGroupView(
-                                model: model, store: store, role: "smart",
-                                title: L10n.text("caseLighting")
-                            )
-                        }
-                        if model.snapshot.supports("aura", "lighting") {
-                            LightingGroupView(
-                                model: model, store: store, role: "aura",
-                                title: L10n.text("coolerLighting")
-                            )
-                        }
-                    }
-                    .frame(width: 360)
-                }
+            if !lightingRoles.isEmpty {
+                ControlModePicker(
+                    options: [
+                        ControlModeOption(id: "cooling", title: L10n.text("tabCooling")),
+                        ControlModeOption(id: "lighting", title: L10n.text("tabLighting"))
+                    ],
+                    selection: tab == .cooling ? "cooling" : "lighting",
+                    fillsWidth: true
+                ) { id in tab = id == "lighting" ? .lighting : .cooling }
             }
-            .frame(maxWidth: .infinity, alignment: .topLeading)
+            if tab == .lighting && !lightingRoles.isEmpty {
+                lightingPage
+            } else {
+                coolingPage
+            }
             if let error = model.lastError {
                 NoticeBanner(text: error)
             }
             footer
         }
         .padding(12)
-        .frame(width: showLightingColumn ? 780 : 404)
+        .frame(width: 780)
         .background(Theme.canvas)
+    }
+
+    private var coolingPage: some View {
+        HStack(alignment: .top, spacing: 12) {
+            VStack(spacing: 10) {
+                sensorRow
+                chartCard
+                if model.snapshot.hasSmart || model.showRadiatorControl {
+                    FanCurveEditor(model: model, store: store)
+                }
+            }
+            .frame(width: 372)
+            VStack(spacing: 10) {
+                if model.snapshot.hasSmart || model.showRadiatorControl { presetRow }
+                if model.snapshot.hasSmart { smartCard }
+                if model.showRadiatorControl { motherboardCard }
+                if let gpu = model.gpuReading { gpuCard(gpu) }
+                if !model.snapshot.hasCoolingControl && model.gpuReading == nil { noDevicesCard }
+            }
+            .frame(width: 372)
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+    }
+
+    private var lightingPage: some View {
+        HStack(alignment: .top, spacing: 12) {
+            VStack(spacing: 10) {
+                if lightingRoles.count > 1 {
+                    LightingAllView(model: model, store: store)
+                }
+                if model.snapshot.supports("smart", "lighting") {
+                    LightingGroupView(model: model, store: store, role: "smart", title: L10n.text("caseLighting"))
+                }
+            }
+            .frame(width: 372)
+            VStack(spacing: 10) {
+                if model.snapshot.supports("aura", "lighting") {
+                    LightingGroupView(model: model, store: store, role: "aura", title: L10n.text("coolerLighting"))
+                }
+            }
+            .frame(width: 372)
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 
     private var header: some View {
@@ -209,22 +239,25 @@ struct PopoverView: View {
     private var smartCard: some View {
         VStack(alignment: .leading, spacing: 8) {
             deviceHeader(symbol: "fanblades", title: "NZXT Smart Device V2") {
-                HStack(spacing: 7) {
-                    if smartFanCount > 1 {
-                        Toggle(L10n.text("linkShort"), isOn: linkedFansBinding)
-                            .toggleStyle(.switch)
-                            .controlSize(.mini)
-                            .tint(Theme.accent)
-                            .font(.system(size: 10))
-                    }
-                    Text(L10n.text("curveShort"))
-                        .font(.system(size: 9))
-                        .foregroundStyle(Theme.secondaryInk)
-                    ModeSwitch(isAutomatic: .constant(curveEnabled), enabled: !model.busy) { automatic in
-                        model.setCurveEnabled(automatic)
-                    }
-                    .help(L10n.text("fanCurveSharedHelp"))
+                if smartFanCount > 1 {
+                    Toggle(L10n.text("linkShort"), isOn: linkedFansBinding)
+                        .toggleStyle(.switch)
+                        .controlSize(.mini)
+                        .tint(Theme.accent)
+                        .font(.system(size: 10))
                 }
+            }
+            modeRow(title: L10n.text("controlMode")) {
+                ControlModePicker(
+                    options: [
+                        ControlModeOption(id: "curve", title: L10n.text("modeCurve")),
+                        ControlModeOption(id: "manual", title: L10n.text("manual")),
+                        ControlModeOption(id: "motherboard", title: L10n.text("motherboardAuto"),
+                                          enabled: false, help: L10n.text("nzxtNoMotherboard"))
+                    ],
+                    selection: curveEnabled ? "curve" : "manual",
+                    enabled: !model.busy
+                ) { id in model.setCurveEnabled(id == "curve") }
             }
             ForEach(0..<3, id: \.self) { index in
                 FanControlRow(
@@ -236,13 +269,57 @@ struct PopoverView: View {
                     actualDuty: model.snapshot.fanDuty[index],
                     noTach: model.snapshot.fanModes[index] == nil && model.snapshot.fanRPM[index] == 0,
                     enabled: !model.busy,
-                    mode: curveEnabled ? L10n.text("automatic") : L10n.text("manual"),
+                    mode: curveEnabled ? L10n.text("curveShort") : L10n.text("manual"),
                     modeColor: curveEnabled ? Theme.cool : Theme.secondaryInk,
+                    valueColor: curveEnabled ? Theme.cool : Theme.accent,
                     onCommit: { model.applyFan(index: index) }
                 )
             }
+            cardNote(L10n.text(curveEnabled ? "nzxtNoteCurve" : "nzxtNoteManual") + " " + L10n.text("nzxtNoMotherboard"))
         }
         .cardSurface(padding: 11)
+    }
+
+    private func modeRow<Content: View>(title: String, @ViewBuilder control: () -> Content) -> some View {
+        HStack(spacing: 8) {
+            Text(title)
+                .font(.system(size: 10))
+                .foregroundStyle(Theme.secondaryInk)
+            control()
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func cardNote(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 10))
+            .foregroundStyle(Theme.secondaryInk)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var radiatorModeTitle: String {
+        switch model.radiatorMode {
+        case .curve: return L10n.text("curveShort")
+        case .manual: return L10n.text("manual")
+        case .motherboard: return L10n.text("motherboardAuto")
+        }
+    }
+
+    private var radiatorModeColor: Color {
+        switch model.radiatorMode {
+        case .curve: return Theme.cool
+        case .manual: return Theme.secondaryInk
+        case .motherboard: return Theme.pumpLine
+        }
+    }
+
+    private var radiatorNote: String {
+        switch model.radiatorMode {
+        case .curve: return L10n.text("radiatorNoteCurve")
+        case .manual: return L10n.text("radiatorNoteManual")
+        case .motherboard: return L10n.text("radiatorNoteMotherboard")
+        }
     }
 
     private var motherboardCard: some View {
@@ -256,6 +333,25 @@ struct PopoverView: View {
                     .foregroundStyle(Theme.secondaryInk)
                     .padding(.leading, 20)
             }
+            if radiatorPickerAvailable {
+                modeRow(title: L10n.text("radiatorControl")) {
+                    ControlModePicker(
+                        options: [
+                            ControlModeOption(id: "curve", title: L10n.text("modeCurve")),
+                            ControlModeOption(id: "manual", title: L10n.text("manual")),
+                            ControlModeOption(id: "motherboard", title: L10n.text("motherboardAuto"))
+                        ],
+                        selection: radiatorModeID,
+                        enabled: model.canControlRadiator
+                    ) { id in
+                        switch id {
+                        case "curve": model.setRadiatorFollowsCurve()
+                        case "manual": Task { await model.takeRadiatorManualControl() }
+                        default: Task { await model.restoreRadiatorAutomatic() }
+                        }
+                    }
+                }
+            }
             FanControlRow(
                 name: L10n.text("radiatorFan"),
                 symbol: "wind",
@@ -264,8 +360,9 @@ struct PopoverView: View {
                 rpm: model.radiatorFan?.rpm,
                 actualDuty: model.radiatorFan?.duty,
                 enabled: model.canControlRadiator,
-                mode: model.radiatorFollowsCurve ? L10n.text("curveShort") : nil,
-                modeColor: Theme.cool,
+                mode: radiatorPickerAvailable ? radiatorModeTitle : nil,
+                modeColor: radiatorModeColor,
+                valueColor: model.radiatorMode == .manual ? Theme.accent : radiatorModeColor,
                 onCommit: { Task { await model.applyMotherboard(.cpu) } }
             )
             if model.fanServiceHealth == .installed || model.aioPumpRPM != nil {
@@ -288,14 +385,14 @@ struct PopoverView: View {
                                 .font(.system(size: 9, design: .monospaced))
                                 .foregroundStyle(Theme.tertiaryInk)
                         }
-                        if let automatic = model.aioPumpAutomatic {
-                            Pill(text: L10n.text(automatic ? "automatic" : "manual"),
-                                 color: automatic ? Theme.cool : Theme.accent)
-                        }
+                        Pill(text: L10n.text("pumpFixedReadOnly"), color: Theme.secondaryInk)
                     }
                 }
                 .padding(.top, 1)
                 .help(L10n.text("pumpAioHelp"))
+            }
+            if radiatorPickerAvailable {
+                cardNote(radiatorNote)
             }
             if model.motherboardBusy {
                 HStack(spacing: 6) {
@@ -328,6 +425,19 @@ struct PopoverView: View {
         .cardSurface(padding: 11)
     }
 
+    private var radiatorPickerAvailable: Bool {
+        model.fanServiceHealth != .needsRestart && model.fanServiceHealth != .needsUpdate &&
+            model.radiatorMappingConfirmed && model.radiatorFan != nil
+    }
+
+    private var radiatorModeID: String {
+        switch model.radiatorMode {
+        case .curve: return "curve"
+        case .manual: return "manual"
+        case .motherboard: return "motherboard"
+        }
+    }
+
     @ViewBuilder
     private var radiatorHeaderControl: some View {
         if model.fanServiceHealth == .needsRestart {
@@ -349,23 +459,6 @@ struct PopoverView: View {
             }
             .buttonStyle(ClaudeQuietButtonStyle())
             .disabled(model.motherboardBusy)
-        } else {
-            ModeSwitch(
-                isAutomatic: .constant(model.radiatorAutomaticOverride ?? model.radiatorFan?.automatic == true),
-                enabled: model.canControlRadiator,
-                automaticLabel: L10n.text("motherboardAuto"),
-                manualLabel: L10n.text(model.radiatorFollowsCurve ? "curveShort" : "manual"),
-                manualColor: model.radiatorFollowsCurve ? Theme.cool : Theme.secondaryInk
-            ) { automatic in
-                Task {
-                    if automatic {
-                        await model.restoreRadiatorAutomatic()
-                    } else {
-                        await model.takeRadiatorManualControl()
-                    }
-                }
-            }
-            .help(L10n.text("radiatorAutoHelp"))
         }
     }
 
@@ -395,7 +488,7 @@ struct PopoverView: View {
                         .font(.system(size: 9, design: .monospaced))
                         .foregroundStyle(Theme.tertiaryInk)
                         .help(L10n.text("gpuPercentHelp"))
-                    Pill(text: L10n.text("automatic"), color: Theme.cool)
+                    Pill(text: L10n.text("gpuAutoReadOnly"), color: Theme.pumpLine)
                 }
             }
         }
@@ -425,10 +518,6 @@ struct PopoverView: View {
         if model.snapshot.supports("smart", "lighting") { result.append("smart") }
         if model.snapshot.supports("aura", "lighting") { result.append("aura") }
         return result
-    }
-
-    private var showLightingColumn: Bool {
-        store.value.showLightingInPanel == true && !lightingRoles.isEmpty
     }
 
     private var curveEnabled: Bool {
@@ -490,4 +579,355 @@ struct PopoverView: View {
         guard let value else { return "--" }
         return String(format: "%.1f", value)
     }
+}
+
+/// The shared CPU curve: five points dragged on the chart or typed below it,
+/// with the live CPU temperature marked on the line.
+struct FanCurveEditor: View {
+    @ObservedObject var model: AppModel
+    @ObservedObject var store: SettingsStore
+    @State private var draft: [FanCurvePoint]?
+    @State private var dragging: Int?
+
+    private static let temperatures = 30.0...80.0
+    private static let chartHeight: CGFloat = 156
+    private static let inset = EdgeInsets(top: 16, leading: 30, bottom: 18, trailing: 10)
+
+    private var curve: FanCurveSettings { store.value.fanCurve ?? FanCurveSettings() }
+    private var points: [FanCurvePoint] { draft ?? curve.curvePoints }
+    private var shown: FanCurveSettings {
+        var value = curve
+        value.points = points
+        return value
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(L10n.text("curveTitle"))
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Theme.ink)
+                Text(String(format: L10n.text("curveLiveRefresh"), refreshSeconds))
+                    .font(.system(size: 9))
+                    .foregroundStyle(Theme.tertiaryInk)
+                Spacer(minLength: 4)
+                Text(followersText)
+                    .font(.system(size: 10))
+                    .foregroundStyle(Theme.secondaryInk)
+                    .lineLimit(1)
+            }
+            GeometryReader { proxy in
+                chart(size: proxy.size)
+            }
+            .frame(height: Self.chartHeight)
+            pointFields
+            HStack(spacing: 10) {
+                Text(L10n.text("curveDragHint"))
+                    .font(.system(size: 10))
+                    .foregroundStyle(Theme.secondaryInk)
+                Spacer(minLength: 4)
+                Toggle(L10n.text("curveSmooth"), isOn: Binding(
+                    get: { curve.isSmooth },
+                    set: { model.updateCurvePoints(curve.curvePoints, smooth: $0) }
+                ))
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .tint(Theme.cool)
+                .font(.system(size: 10))
+                Button(L10n.text("curveReset")) {
+                    model.updateCurvePoints(FanCurveSettings.defaultPoints, smooth: true)
+                }
+                .buttonStyle(ClaudeQuietButtonStyle())
+            }
+            Text(L10n.text("curveRules"))
+                .font(.system(size: 10))
+                .foregroundStyle(Theme.secondaryInk)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .cardSurface(padding: 12)
+    }
+
+    private var refreshSeconds: Int {
+        Int((store.value.samplingProfile?.telemetryInterval ?? 2).rounded())
+    }
+
+    private var followersText: String {
+        var names: [String] = []
+        if curve.enabled && model.snapshot.hasSmart { names.append("Fan 1–3") }
+        if curve.drivesRadiator && model.radiatorMappingConfirmed { names.append(L10n.text("curveRadiatorName")) }
+        let list = names.isEmpty ? L10n.text("curveFollowersNone") : names.joined(separator: L10n.text("listSeparator"))
+        return String(format: L10n.text("curveFollowers"), list)
+    }
+
+    // MARK: Chart
+
+    private func plot(_ size: CGSize) -> CGRect {
+        CGRect(
+            x: Self.inset.leading, y: Self.inset.top,
+            width: max(1, size.width - Self.inset.leading - Self.inset.trailing),
+            height: max(1, size.height - Self.inset.top - Self.inset.bottom)
+        )
+    }
+
+    private func x(_ temperature: Double, _ rect: CGRect) -> CGFloat {
+        let range = Self.temperatures
+        let clamped = min(range.upperBound, max(range.lowerBound, temperature))
+        return rect.minX + CGFloat((clamped - range.lowerBound) / (range.upperBound - range.lowerBound)) * rect.width
+    }
+
+    private func y(_ duty: Double, _ rect: CGRect) -> CGFloat {
+        rect.maxY - CGFloat((min(100, max(30, duty)) - 30) / 70) * rect.height
+    }
+
+    private func appliedDuty(_ temperature: Double) -> Double {
+        temperature >= FanControlConstants.maximumTemperature ? 100 : shown.exactDuty(for: temperature)
+    }
+
+    private func curvePath(_ rect: CGRect, closed: Bool) -> Path {
+        Path { path in
+            var temperature = Self.temperatures.lowerBound
+            path.move(to: CGPoint(x: x(temperature, rect), y: y(appliedDuty(temperature), rect)))
+            while temperature < Self.temperatures.upperBound {
+                temperature += 0.25
+                path.addLine(to: CGPoint(x: x(temperature, rect), y: y(appliedDuty(temperature), rect)))
+            }
+            if closed {
+                path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+                path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+                path.closeSubpath()
+            }
+        }
+    }
+
+    private func chart(size: CGSize) -> some View {
+        let rect = plot(size)
+        return ZStack(alignment: .topLeading) {
+            ForEach([40.0, 50, 60, 70], id: \.self) { temperature in
+                Path { path in
+                    path.move(to: CGPoint(x: x(temperature, rect), y: rect.minY))
+                    path.addLine(to: CGPoint(x: x(temperature, rect), y: rect.maxY))
+                }
+                .stroke(Theme.border.opacity(0.7), lineWidth: 1)
+                Text("\(Int(temperature))°")
+                    .font(.system(size: 9))
+                    .foregroundStyle(Theme.tertiaryInk)
+                    .position(x: x(temperature, rect), y: rect.maxY + 10)
+            }
+            ForEach([50.0, 75, 100], id: \.self) { duty in
+                Path { path in
+                    path.move(to: CGPoint(x: rect.minX, y: y(duty, rect)))
+                    path.addLine(to: CGPoint(x: rect.maxX, y: y(duty, rect)))
+                }
+                .stroke(Theme.border.opacity(0.7), lineWidth: 1)
+                Text("\(Int(duty))%")
+                    .font(.system(size: 9))
+                    .foregroundStyle(Theme.tertiaryInk)
+                    .position(x: rect.minX - 15, y: y(duty, rect))
+            }
+            curvePath(rect, closed: true)
+                .fill(Theme.cool.opacity(0.12))
+            curvePath(rect, closed: false)
+                .stroke(Theme.cool, style: StrokeStyle(lineWidth: 2, lineJoin: .round))
+            liveMarker(rect)
+            ForEach(Array(points.enumerated()), id: \.offset) { index, point in
+                handle(index: index, point: point, rect: rect)
+            }
+        }
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { value in drag(value, rect: rect) }
+                .onEnded { _ in endDrag() }
+        )
+    }
+
+    @ViewBuilder
+    private func liveMarker(_ rect: CGRect) -> some View {
+        if let temperature = model.cpuTemperature, temperature.isFinite {
+            let duty = Double(shown.duty(for: temperature))
+            let markerX = x(temperature, rect)
+            Path { path in
+                path.move(to: CGPoint(x: markerX, y: rect.minY))
+                path.addLine(to: CGPoint(x: markerX, y: rect.maxY))
+            }
+            .stroke(Theme.accent, style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+            Circle()
+                .fill(Theme.accent)
+                .frame(width: 8, height: 8)
+                .position(x: markerX, y: y(duty, rect))
+            Text(String(format: L10n.text("curveCurrent"), temperature, Int(duty)))
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(Theme.accent)
+                .fixedSize()
+                .position(x: min(max(markerX, rect.minX + 60), rect.maxX - 60), y: rect.minY - 9)
+        }
+    }
+
+    private func handle(index: Int, point: FanCurvePoint, rect: CGRect) -> some View {
+        let center = CGPoint(x: x(point.temperature, rect), y: y(Double(point.duty), rect))
+        return ZStack {
+            Circle()
+                .fill(Theme.cool.opacity(dragging == index ? 0.25 : 0.08))
+                .frame(width: 26, height: 26)
+            Circle()
+                .fill(Theme.surface)
+                .frame(width: 14, height: 14)
+                .overlay(Circle().strokeBorder(Theme.cool, lineWidth: 2.5))
+            Text("\(index + 1)")
+                .font(.system(size: 8, weight: .bold))
+                .foregroundStyle(Theme.cool)
+            if dragging == index {
+                Text("\(Int(point.temperature))°C · \(point.duty)%")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(Theme.cool)
+                    .fixedSize()
+                    .offset(y: center.y < rect.minY + 30 ? 22 : -20)
+            }
+        }
+        .position(center)
+        .help(String(format: L10n.text("curvePointHelp"), index + 1))
+    }
+
+    private func drag(_ value: DragGesture.Value, rect: CGRect) {
+        if dragging == nil {
+            let nearest = points.enumerated().min { lhs, rhs in
+                distance(lhs.element, value.startLocation, rect) < distance(rhs.element, value.startLocation, rect)
+            }
+            guard let nearest, distance(nearest.element, value.startLocation, rect) <= 16 else { return }
+            dragging = nearest.offset
+            draft = points
+        }
+        guard let index = dragging else { return }
+        let temperature = Self.temperatures.lowerBound +
+            Double((value.location.x - rect.minX) / rect.width) * (Self.temperatures.upperBound - Self.temperatures.lowerBound)
+        let duty = 30 + Double((rect.maxY - value.location.y) / rect.height) * 70
+        var edited = shown
+        edited.movePoint(
+            index,
+            temperature: min(Self.temperatures.upperBound, max(Self.temperatures.lowerBound, temperature)),
+            duty: Int(duty.rounded())
+        )
+        draft = edited.curvePoints
+    }
+
+    private func distance(_ point: FanCurvePoint, _ location: CGPoint, _ rect: CGRect) -> CGFloat {
+        hypot(x(point.temperature, rect) - location.x, y(Double(point.duty), rect) - location.y)
+    }
+
+    private func endDrag() {
+        if let draft { model.updateCurvePoints(draft, smooth: curve.isSmooth) }
+        draft = nil
+        dragging = nil
+    }
+
+    // MARK: Fields
+
+    private var pointFields: some View {
+        Grid(horizontalSpacing: 4, verticalSpacing: 4) {
+            GridRow {
+                Text("")
+                ForEach(0..<FanCurveSettings.pointCount, id: \.self) { index in
+                    Text(String(format: L10n.text("curvePoint"), index + 1))
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Theme.cool)
+                        .frame(maxWidth: .infinity)
+                }
+            }
+            GridRow {
+                Text(L10n.text("curveTemperature"))
+                    .font(.system(size: 10))
+                    .foregroundStyle(Theme.secondaryInk)
+                    .gridColumnAlignment(.leading)
+                ForEach(0..<FanCurveSettings.pointCount, id: \.self) { index in
+                    pointField(
+                        value: Int(points[index].temperature), unit: "°C", highlighted: dragging == index
+                    ) { value in
+                        var edited = curve
+                        edited.movePoint(index, temperature: Double(value))
+                        model.updateCurvePoints(edited.curvePoints, smooth: curve.isSmooth)
+                    }
+                }
+            }
+            GridRow {
+                Text(L10n.text("curveDuty"))
+                    .font(.system(size: 10))
+                    .foregroundStyle(Theme.secondaryInk)
+                ForEach(0..<FanCurveSettings.pointCount, id: \.self) { index in
+                    pointField(value: points[index].duty, unit: "%", highlighted: dragging == index) { value in
+                        var edited = curve
+                        edited.movePoint(index, duty: value)
+                        model.updateCurvePoints(edited.curvePoints, smooth: curve.isSmooth)
+                    }
+                }
+            }
+        }
+    }
+
+    private func pointField(value: Int, unit: String, highlighted: Bool, commit: @escaping (Int) -> Void) -> some View {
+        CurvePointField(value: value, unit: unit, highlighted: highlighted, commit: commit)
+    }
+}
+
+/// A number box that applies what was typed shortly after typing stops, on
+/// Return, or when focus moves away. The menu-bar popover rarely moves focus,
+/// so waiting for that alone would leave typed values unused.
+private struct CurvePointField: View {
+    let value: Int
+    let unit: String
+    let highlighted: Bool
+    let commit: (Int) -> Void
+
+    @State private var text = ""
+    @State private var pending: Task<Void, Never>?
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack(spacing: 1) {
+            TextField("", text: $text)
+                .textFieldStyle(.plain)
+                .multilineTextAlignment(.trailing)
+                .font(.system(size: 11, design: .monospaced))
+                .focused($focused)
+                .onSubmit { apply() }
+            Text(unit)
+                .font(.system(size: 9))
+                .foregroundStyle(Theme.tertiaryInk)
+        }
+        .padding(.horizontal, 5)
+        .padding(.vertical, 3)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .strokeBorder(highlighted || focused ? Theme.cool : Theme.border, lineWidth: 1)
+        )
+        .onAppear { text = String(value) }
+        .onChange(of: value) { newValue in
+            // Follow drags and stored corrections unless the user is mid-typing.
+            if pending == nil { text = String(newValue) }
+        }
+        .onChange(of: text) { newText in
+            guard focused, Int(newText.filter(\.isNumber)) != value else { return }
+            pending?.cancel()
+            pending = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 800_000_000)
+                guard !Task.isCancelled else { return }
+                apply(resetText: false)
+            }
+        }
+        .onChange(of: focused) { isFocused in
+            if !isFocused { apply() }
+        }
+        .onDisappear { pending?.cancel() }
+    }
+
+    private func apply(resetText: Bool = true) {
+        pending?.cancel()
+        pending = nil
+        let digits = text.filter(\.isNumber)
+        // Show the stored value now; a change it causes arrives through onChange(of: value),
+        // already adjusted for neighbouring points and limits.
+        if resetText { text = String(value) }
+        if let typed = Int(digits), typed != value { commit(typed) }
+    }
+
 }

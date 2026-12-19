@@ -296,72 +296,6 @@ struct CoolingSettingsView: View {
 
     var body: some View {
         if model.snapshot.hasSmart {
-            SettingsCard(title: L10n.text("fanCurve"), subtitle: L10n.text("curveHelp")) {
-                Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 9) {
-                    GridRow {
-                        Text(L10n.text("curveCool"))
-                        Stepper("\(Int(curve.wrappedValue.coolTemperature))°C", value: curve.coolTemperature, in: 25...75)
-                    }
-                    GridRow {
-                        Text(L10n.text("curvePlateau"))
-                        Toggle("", isOn: Binding(
-                            get: { curve.wrappedValue.plateauTemperature != nil },
-                            set: { on in
-                                curve.wrappedValue.plateauTemperature = on ? 55 : nil
-                                curve.wrappedValue.plateauDuty = on ? 75 : nil
-                            }
-                        ))
-                        .labelsHidden()
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
-                    }
-                    if let knee = curve.wrappedValue.plateauTemperature {
-                        GridRow {
-                            Text(L10n.text("curvePlateauFrom"))
-                            Stepper("\(Int(knee))°C", value: Binding(
-                                get: { curve.wrappedValue.plateauTemperature ?? 55 },
-                                set: { curve.wrappedValue.plateauTemperature = $0 }
-                            ), in: 26...89)
-                        }
-                        GridRow {
-                            Text(L10n.text("curvePlateauDuty"))
-                            Stepper("\(curve.wrappedValue.plateauDuty ?? 75)%", value: Binding(
-                                get: { curve.wrappedValue.plateauDuty ?? 75 },
-                                set: { curve.wrappedValue.plateauDuty = $0 }
-                            ), in: 30...100)
-                        }
-                    }
-                    GridRow {
-                        Text(L10n.text("curveHot"))
-                        Stepper("\(Int(curve.wrappedValue.hotTemperature))°C", value: curve.hotTemperature, in: 30...90)
-                    }
-                    GridRow {
-                        Text(L10n.text("minimum"))
-                        Stepper("\(curve.wrappedValue.minimumDuty)%", value: curve.minimumDuty, in: 30...100)
-                    }
-                    GridRow {
-                        Text(L10n.text("maximum"))
-                        Stepper("\(curve.wrappedValue.maximumDuty)%", value: curve.maximumDuty, in: 30...100)
-                    }
-                }
-                .font(.system(size: 12))
-                .foregroundStyle(Theme.ink)
-                if model.radiatorMappingConfirmed {
-                    Hairline()
-                    SettingRow(title: L10n.text("curveRadiator"), detail: L10n.text("curveRadiatorHelp")) {
-                        Toggle("", isOn: Binding(
-                            get: { curve.wrappedValue.drivesRadiator },
-                            set: { curve.wrappedValue.radiatorFollows = $0 }
-                        ))
-                        .labelsHidden()
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
-                    }
-                }
-            }
-        }
-
-        if model.snapshot.hasSmart {
             SettingsCard(title: L10n.text("fanDutyTrim"), subtitle: L10n.text("fanDutyTrimHelp")) {
                 Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 9) {
                     ForEach(0..<3, id: \.self) { index in
@@ -420,10 +354,6 @@ struct CoolingSettingsView: View {
                 EmptyHint(text: L10n.text("smartDisconnected"))
             }
         }
-    }
-
-    private var curve: Binding<FanCurveSettings> {
-        Binding(get: { store.value.fanCurve ?? FanCurveSettings() }, set: { store.value.fanCurve = $0 })
     }
 
     private func fanNameBinding(_ index: Int) -> Binding<String> {
@@ -612,19 +542,6 @@ struct LightingSettingsView: View {
             }
             .font(.system(size: 10))
             .foregroundStyle(Theme.tertiaryInk)
-
-            if !roles.isEmpty {
-                Hairline()
-                SettingRow(title: L10n.text("showLightingInPanel"), detail: L10n.text("showLightingInPanelHelp")) {
-                    Toggle("", isOn: Binding(
-                        get: { store.value.showLightingInPanel == true },
-                        set: { store.value.showLightingInPanel = $0 }
-                    ))
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-                }
-            }
         }
         .onAppear(perform: load)
         .onDisappear { flush(role) }
