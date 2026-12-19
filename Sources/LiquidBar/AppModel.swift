@@ -85,6 +85,9 @@ final class AppModel: ObservableObject {
     private let gpuReader = GPUReader()
     private var commandError: String?
     private var lastCurveDuty: Int?
+    private var curveDamper = FanCurveDamper()
+    private var lastRadiatorCurveDuty: Int?
+    private var lastRadiatorCurveWrite = Date.distantPast
     private var lastCurveDuties: [Int]?
     private var lastCurveWrite = Date.distantPast
     private var motherboardInitialized = false
@@ -394,6 +397,14 @@ final class AppModel: ObservableObject {
         aioPumpAutomatic = nil
     }
 
+    #if DEBUG
+    // Tests drive the curve with a known reading instead of this machine's SMC.
+    func injectCPUTemperature(_ value: Double?) {
+        cpuTemperature = value
+        cpuReadAt = value == nil ? nil : Date()
+    }
+    #endif
+
     func refreshNow() {
         Task { await refreshDevice() }
         Task { await prepareRadiatorControl() }
@@ -404,6 +415,9 @@ final class AppModel: ObservableObject {
     func handleWake() {
         suspended = false
         lastCurveDuty = nil
+        curveDamper.reset()
+        lastRadiatorCurveDuty = nil
+        lastRadiatorCurveWrite = .distantPast
         Task {
             busy = true
             defer { busy = false }
@@ -821,6 +835,9 @@ final class AppModel: ObservableObject {
         settingsStore.value.fanCurve = curve
         objectWillChange.send()
         lastCurveDuty = nil
+        curveDamper.reset()
+        lastRadiatorCurveDuty = nil
+        lastRadiatorCurveWrite = .distantPast
         if enabled { settingsStore.value.lastPreset = nil }
         Task {
             if enabled {
@@ -859,12 +876,28 @@ final class AppModel: ObservableObject {
         }
         lastCurveDuty = nil
         lastCurveDuties = nil
+        curveDamper.reset()
+        lastRadiatorCurveDuty = nil
+        lastRadiatorCurveWrite = .distantPast
     }
 
-    private func updateAutomaticControls() async {
+    // A manual radiator command while the curve drives the radiator leaves the
+    // curve, as dragging an NZXT slider does; the NZXT fans keep their duty.
+    private func leaveCurveForRadiator() {
+        guard let curve = settingsStore.value.fanCurve, curve.enabled, curve.drivesRadiator else { return }
+        AppLogger.shared.log("manual radiator command leaves the curve")
+        if snapshot.hasSmart { setCurveEnabled(false) } else { disableCurve() }
+    }
+
+    func updateAutomaticControls() async {
         guard !busy, !suspended else { return }
-        if let curve = settingsStore.value.fanCurve, curve.enabled, snapshot.hasSmart {
-            let duty = severity == .critical ? 100 : curve.duty(for: ThermalPolicy.freshReading(cpuTemperature, sampledAt: cpuReadAt))
+        if let curve = settingsStore.value.fanCurve, curve.enabled {
+            let temperature = ThermalPolicy.freshReading(cpuTemperature, sampledAt: cpuReadAt)
+            let target = severity == .critical ? 100 : curve.duty(for: temperature)
+            let duty = curveDamper.next(target: target, temperature: temperature)
+            if curve.drivesRadiator { await updateCurveRadiator(base: duty, temperature: temperature) }
+        }
+        if settingsStore.value.fanCurve?.enabled == true, snapshot.hasSmart, let duty = curveDamper.duty {
             // Each successful update renews the helper's 15-second safety lease.
             // Device polling runs every 2–5 seconds, even at a constant target.
             if lastCurveDuty == nil || abs(duty - (lastCurveDuty ?? duty)) >= 2 ||
@@ -889,6 +922,30 @@ final class AppModel: ObservableObject {
             }
         }
         if settingsStore.value.display?.enabled == true { await sendDisplay() }
+    }
+
+    // Writes when the curve moves by 2% or more, or every 4 seconds while the
+    // readback shows another duty or BIOS control (for example after the fan
+    // service's overheat restore). Steady duties are not rewritten: telemetry
+    // polling already renews the service lease.
+    private func updateCurveRadiator(base: Int, temperature: Double?) async {
+        // A slider being dragged is the user's; committing it leaves the curve.
+        guard canControlRadiator, !radiatorTargetEdited else { return }
+        let duty = FanCurveSettings.radiatorDuty(base: base, temperature: temperature)
+        let due = Date().timeIntervalSince(lastRadiatorCurveWrite) >= 4
+        // After a failed write (no confirmed duty) retries wait as long as drift does.
+        let changed = lastRadiatorCurveDuty.map { abs($0 - duty) >= 2 || (duty == 100 && $0 != 100) } ?? due
+        let drifted = radiatorFan.map { $0.automatic || abs($0.duty - duty) > 1 } ?? false
+        guard changed || (drifted && due) else { return }
+        lastRadiatorCurveWrite = Date()
+        let ok = await writeMotherboard(.cpu, target: Double(duty), keepsPreset: true)
+        guard settingsStore.value.fanCurve?.enabled == true else { return }
+        if ok {
+            if lastRadiatorCurveDuty != duty { AppLogger.shared.log("curve radiator \(duty)") }
+            lastRadiatorCurveDuty = duty
+        } else {
+            AppLogger.shared.log("curve radiator write failed at \(duty)")
+        }
     }
 
     // Waits for a pending write to finish. False means the caller was cancelled.
@@ -1182,6 +1239,10 @@ final class AppModel: ObservableObject {
     }
 
     func applyMotherboard(_ role: MotherboardFanRole) async {
+        if role == .cpu, !motherboardBusy, motherboardCPUTarget.isFinite,
+           (30...100).contains(motherboardCPUTarget) {
+            leaveCurveForRadiator()
+        }
         await writeMotherboard(role, target: role == .cpu ? motherboardCPUTarget : motherboardPumpTarget)
     }
 
@@ -1194,10 +1255,11 @@ final class AppModel: ObservableObject {
         if !keepsPreset && settingsStore.value.lastPreset != nil { settingsStore.value.lastPreset = nil }
     }
 
-    private func writeMotherboard(_ role: MotherboardFanRole, target: Double, keepsPreset: Bool = false) async {
+    @discardableResult
+    private func writeMotherboard(_ role: MotherboardFanRole, target: Double, keepsPreset: Bool = false) async -> Bool {
         if !usesTemporaryMotherboardControl {
             guard role == .cpu, !motherboardBusy, !suspended, target.isFinite,
-                  (30...100).contains(target) else { return }
+                  (30...100).contains(target) else { return false }
             motherboardBusy = true
             beginRadiatorCommand(target: target, keepsPreset: keepsPreset)
             radiatorAutomaticOverride = false
@@ -1209,18 +1271,19 @@ final class AppModel: ObservableObject {
                 fanServiceHealth = .installed
                 motherboardError = status.error
                 radiatorAutomaticOverride = nil
+                return !status.automatic && abs(status.duty - Int(target.rounded())) <= 1
             } catch {
                 fanServiceStatus = nil
                 motherboardError = error.localizedDescription
                 fanServiceHealth = Self.fanServiceHealth(for: error)
                 radiatorAutomaticOverride = nil
+                return false
             }
-            return
         }
         guard let index = settingsStore.value.motherboardMapping?.confirmedIndex(for: role),
-              motherboardInitialized, !motherboardBusy else { return }
+              motherboardInitialized, !motherboardBusy else { return false }
         guard !suspended, target.isFinite, (Double(role.minimumDuty)...100).contains(target),
-              motherboardSnapshot?.fans.contains(where: { $0.index == index }) == true else { return }
+              motherboardSnapshot?.fans.contains(where: { $0.index == index }) == true else { return false }
         let percent = Int(target.rounded())
         motherboardBusy = true
         if role == .cpu {
@@ -1235,16 +1298,18 @@ final class AppModel: ObservableObject {
                   !reading.automatic, abs(reading.duty - percent) <= 1 else {
                 motherboardError = L10n.text("motherboardWriteUnconfirmed")
                 if role == .cpu { radiatorAutomaticOverride = nil }
-                return
+                return false
             }
             motherboardError = nil
             if role == .cpu { radiatorAutomaticOverride = nil }
+            return true
         } catch {
             if role == .cpu { radiatorAutomaticOverride = nil }
             motherboardSnapshot = nil
             motherboardReadAt = nil
             motherboardInitialized = false
             motherboardError = error.localizedDescription
+            return false
         }
     }
 
@@ -1256,6 +1321,7 @@ final class AppModel: ObservableObject {
     }
 
     func restoreRadiatorAutomatic() async {
+        if !motherboardBusy { leaveCurveForRadiator() }
         if !usesTemporaryMotherboardControl {
             guard !motherboardBusy else { return }
             motherboardBusy = true

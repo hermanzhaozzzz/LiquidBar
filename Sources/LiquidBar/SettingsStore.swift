@@ -22,8 +22,10 @@ final class SettingsStore: ObservableObject {
         url = directory.appendingPathComponent("settings.json")
         if let data = try? Data(contentsOf: url),
            var decoded = try? JSONDecoder().decode(AppSettings.self, from: data) {
+            let migrated = decoded.fanCurve?.migrateLegacyDefaults() ?? false
             decoded.sanitize()
             value = decoded
+            if migrated { save() }
         } else {
             value = AppSettings()
         }

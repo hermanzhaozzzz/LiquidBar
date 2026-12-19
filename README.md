@@ -45,6 +45,14 @@ with NCT6798D. LiquidBar does not change the BIOS PWM/DC mode.
 - Targets and measured RPM/duty are separate. Manual presets disable the Smart
   CPU-temperature curve. This software curve is not uploaded to the controller
   as an autonomous curve.
+- The default curve climbs from 50% at 40°C to 75% at 55°C, holds 75% up to
+  60°C, and runs at 100% from 60°C. The plateau can be adjusted or turned off in
+  Settings. Speed rises at once; it drops only after the CPU cools 3°C below the
+  temperature that set the current duty, or after the curve has asked for less
+  for 10 seconds, so brief Ryzen Tctl spikes do not toggle the fans. A saved curve
+  still on the old defaults (40°C 35% → 80°C 100%) moves to these defaults once,
+  keeping its on/off state; an edited curve keeps its points and has no plateau
+  until it is turned on.
 - Each controllable cooling row shows its current mode. Dragging a slider switches
   that channel to manual. The radiator switch restores motherboard automatic
   control. The three NZXT channels share the software CPU curve, so their auto
@@ -77,8 +85,11 @@ with NCT6798D. LiquidBar does not change the BIOS PWM/DC mode.
   radiator matches it. With the persistent fan service, a CPU at 75°C or above
   accepts and keeps only 100%; lower manual values return to motherboard control.
   The software Smart
-  temperature curve still covers only the NZXT fans. AIO_PUMP is monitoring-only
-  in the panel.
+  temperature curve also drives the radiator by default (Settings → Radiator fan
+  follows curve): CPU_FAN uses the same duty within 30–100%, and 100% at 75°C or
+  without CPU data. While the curve is on, dragging the radiator slider or
+  returning the radiator to motherboard control leaves the whole curve; the NZXT
+  fans keep their current duty. AIO_PUMP is monitoring-only in the panel.
 - An independent worker attempts to restore only the motherboard channels it
   overrides after app exit, lost heartbeat or pipe closure. Restoration failures
   are reported, and quitting then asks for confirmation. This cannot cover kernel crashes, power loss or SIGKILL of the

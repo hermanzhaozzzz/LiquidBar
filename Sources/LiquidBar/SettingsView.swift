@@ -303,6 +303,35 @@ struct CoolingSettingsView: View {
                         Stepper("\(Int(curve.wrappedValue.coolTemperature))°C", value: curve.coolTemperature, in: 25...75)
                     }
                     GridRow {
+                        Text(L10n.text("curvePlateau"))
+                        Toggle("", isOn: Binding(
+                            get: { curve.wrappedValue.plateauTemperature != nil },
+                            set: { on in
+                                curve.wrappedValue.plateauTemperature = on ? 55 : nil
+                                curve.wrappedValue.plateauDuty = on ? 75 : nil
+                            }
+                        ))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                    }
+                    if let knee = curve.wrappedValue.plateauTemperature {
+                        GridRow {
+                            Text(L10n.text("curvePlateauFrom"))
+                            Stepper("\(Int(knee))°C", value: Binding(
+                                get: { curve.wrappedValue.plateauTemperature ?? 55 },
+                                set: { curve.wrappedValue.plateauTemperature = $0 }
+                            ), in: 26...89)
+                        }
+                        GridRow {
+                            Text(L10n.text("curvePlateauDuty"))
+                            Stepper("\(curve.wrappedValue.plateauDuty ?? 75)%", value: Binding(
+                                get: { curve.wrappedValue.plateauDuty ?? 75 },
+                                set: { curve.wrappedValue.plateauDuty = $0 }
+                            ), in: 30...100)
+                        }
+                    }
+                    GridRow {
                         Text(L10n.text("curveHot"))
                         Stepper("\(Int(curve.wrappedValue.hotTemperature))°C", value: curve.hotTemperature, in: 30...90)
                     }
@@ -317,6 +346,18 @@ struct CoolingSettingsView: View {
                 }
                 .font(.system(size: 12))
                 .foregroundStyle(Theme.ink)
+                if model.radiatorMappingConfirmed {
+                    Hairline()
+                    SettingRow(title: L10n.text("curveRadiator"), detail: L10n.text("curveRadiatorHelp")) {
+                        Toggle("", isOn: Binding(
+                            get: { curve.wrappedValue.drivesRadiator },
+                            set: { curve.wrappedValue.radiatorFollows = $0 }
+                        ))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                    }
+                }
             }
         }
 

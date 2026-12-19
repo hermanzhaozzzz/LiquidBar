@@ -1,3 +1,4 @@
+import FanControlShared
 import Foundation
 
 enum AppVersion {
@@ -293,22 +294,118 @@ struct DeviceCapability: Codable, Equatable {
 struct FanCurveSettings: Codable, Equatable {
     var enabled = false
     var coolTemperature = 40.0
-    var hotTemperature = 80.0
-    var minimumDuty = 35
+    var hotTemperature = 60.0
+    var minimumDuty = 50
     var maximumDuty = 100
+    // Optional so curves saved by older versions still decode; nil means on.
+    var radiatorFollows: Bool? = true
+    // Optional plateau: the curve climbs to plateauDuty at plateauTemperature,
+    // holds it until the high point, then jumps to the maximum. nil keeps the
+    // single straight line; curves saved by earlier builds decode without one.
+    var plateauTemperature: Double? = 55
+    var plateauDuty: Int? = 75
+    // nil for curves saved before the 55°C plateau defaults; see migrateLegacyDefaults.
+    var defaultsRevision: Int? = FanCurveSettings.currentDefaultsRevision
+
+    static let currentDefaultsRevision = 2
+
+    var drivesRadiator: Bool { radiatorFollows ?? true }
+
+    /// A curve still on the old defaults (40°C 35% → 80°C 100%, never edited)
+    /// moves to the current defaults, keeping its on/off state. An edited curve
+    /// keeps its points. Either way it is marked, so this runs once per curve.
+    mutating func migrateLegacyDefaults() -> Bool {
+        guard defaultsRevision == nil else { return false }
+        if coolTemperature == 40, hotTemperature == 80, minimumDuty == 35, maximumDuty == 100,
+           plateauTemperature == nil {
+            var current = FanCurveSettings()
+            current.enabled = enabled
+            current.radiatorFollows = radiatorFollows
+            self = current
+        }
+        defaultsRevision = Self.currentDefaultsRevision
+        return true
+    }
 
     mutating func sanitize() {
         coolTemperature = coolTemperature.isFinite ? min(75, max(25, coolTemperature)) : 40
-        hotTemperature = hotTemperature.isFinite ? min(90, max(coolTemperature + 5, hotTemperature)) : 80
+        hotTemperature = hotTemperature.isFinite ? min(90, max(coolTemperature + 5, hotTemperature)) : 60
         minimumDuty = min(100, max(30, minimumDuty))
         maximumDuty = min(100, max(minimumDuty, maximumDuty))
+        if let knee = plateauTemperature {
+            plateauTemperature = knee.isFinite ? min(hotTemperature - 1, max(coolTemperature + 1, knee)) : 55
+            plateauDuty = min(maximumDuty, max(minimumDuty, plateauDuty ?? 75))
+        } else {
+            plateauDuty = nil
+        }
     }
 
     func duty(for temperature: Double?) -> Int {
         guard let temperature, temperature.isFinite else { return 100 }
         if temperature >= 90 { return 100 }
-        let fraction = min(1, max(0, (temperature - coolTemperature) / max(1, hotTemperature - coolTemperature)))
-        return Int((Double(minimumDuty) + fraction * Double(maximumDuty - minimumDuty)).rounded())
+        if let knee = plateauTemperature, let kneeDuty = plateauDuty {
+            if temperature >= hotTemperature { return maximumDuty }
+            if temperature >= knee { return kneeDuty }
+            return Self.interpolate(temperature, from: (coolTemperature, minimumDuty), to: (knee, kneeDuty))
+        }
+        return Self.interpolate(temperature, from: (coolTemperature, minimumDuty), to: (hotTemperature, maximumDuty))
+    }
+
+    private static func interpolate(_ temperature: Double, from low: (Double, Int), to high: (Double, Int)) -> Int {
+        let fraction = min(1, max(0, (temperature - low.0) / max(1, high.0 - low.0)))
+        return Int((Double(low.1) + fraction * Double(high.1 - low.1)).rounded())
+    }
+}
+
+extension FanCurveSettings {
+    /// The radiator follows the curve within 30–100%. At the fan service's 75°C
+    /// limit, or without a CPU reading, it accepts only 100%, so a custom curve that asks for
+    /// less there would hand the radiator back to the BIOS instead.
+    static func radiatorDuty(base: Int, temperature: Double?) -> Int {
+        guard let temperature, temperature.isFinite, temperature < FanControlConstants.maximumTemperature else { return 100 }
+        return min(100, max(30, base))
+    }
+}
+
+/// Ramps up at once and ramps down only after the CPU has cooled by `dropMargin`
+/// from the temperature that set the current duty, or after the curve has asked
+/// for less for `holdTime`. Ryzen Tctl spikes would otherwise toggle the fans.
+struct FanCurveDamper {
+    static let dropMargin = 3.0
+    static let holdTime: TimeInterval = 10
+
+    private(set) var duty: Int?
+    private var anchorTemperature: Double?
+    private var lowerSince: Date?
+
+    mutating func reset() {
+        duty = nil
+        anchorTemperature = nil
+        lowerSince = nil
+    }
+
+    mutating func next(target: Int, temperature: Double?, now: Date = Date()) -> Int {
+        guard let current = duty, let temperature, temperature.isFinite else {
+            return accept(target, temperature: temperature)
+        }
+        if target >= current {
+            lowerSince = nil
+            duty = target
+            anchorTemperature = target > current ? temperature : max(anchorTemperature ?? temperature, temperature)
+            return target
+        }
+        let since = lowerSince ?? now
+        lowerSince = since
+        let cooled = temperature <= (anchorTemperature ?? temperature) - Self.dropMargin
+        guard cooled || now.timeIntervalSince(since) >= Self.holdTime else { return current }
+        return accept(target, temperature: temperature)
+    }
+
+    private mutating func accept(_ target: Int, temperature: Double?) -> Int {
+        duty = target
+        anchorTemperature = temperature.flatMap { $0.isFinite ? $0 : nil }
+        lowerSince = nil
+        return target
     }
 }
 
