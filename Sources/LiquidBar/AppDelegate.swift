@@ -101,7 +101,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popover.animates = !isPreview
         popover.appearance = previewAppearance
         popover.delegate = self
-        popover.contentViewController = NSHostingController(
+        let content = NSHostingController(
             rootView: PopoverView(
                 model: model,
                 store: model.settingsStore,
@@ -110,6 +110,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 quit: { NSApplication.shared.terminate(nil) }
             )
         )
+        content.sizingOptions = .preferredContentSize
+        popover.contentViewController = content
     }
 
     private func observeModel() {
@@ -177,6 +179,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         model.setPopoverOpen(true)
         if !isPreview { model.refreshNow() }
         if isPreview { NSApplication.shared.activate(ignoringOtherApps: true) }
+        // NSPopover positions itself once, using the size it has right now. Left
+        // unset, the content widens after placement and runs off the screen.
+        if let view = popover.contentViewController?.view {
+            popover.contentSize = view.fittingSize
+        }
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
     }
