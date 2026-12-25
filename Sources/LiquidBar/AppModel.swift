@@ -148,10 +148,6 @@ final class AppModel: ObservableObject {
         trimTask?.cancel()
     }
 
-    var menuBarText: String {
-        menuBarItems.map(\.accessibilityText).joined(separator: "  ")
-    }
-
     var menuBarItems: [MenuBarTemperatureItem] {
         Self.menuBarItems(
             cpuTemperature: ThermalPolicy.freshReading(cpuTemperature, sampledAt: cpuReadAt),

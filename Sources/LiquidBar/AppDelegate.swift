@@ -7,6 +7,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let model = AppModel()
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let popover = NSPopover()
+    private let panelSelection = PanelSelection()
+    private let menuUpdates = MenuBarUpdates()
     private let settingsNavigation = SettingsNavigation()
     private var settingsWindow: NSWindow?
     private var onboardingWindow: NSWindow?
@@ -84,7 +86,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     func popoverDidClose(_ notification: Notification) {
+        guard !popover.isShown else { return }
         model.setPopoverOpen(false)
+        // A retained hosting controller keeps sizing its chart and fan editor offscreen.
+        popover.contentViewController = nil
     }
 
     private func configureStatusItem() {
@@ -101,10 +106,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popover.animates = !isPreview
         popover.appearance = previewAppearance
         popover.delegate = self
+    }
+
+    private func preparePopoverContent() {
+        guard popover.contentViewController == nil else { return }
         let content = NSHostingController(
             rootView: PopoverView(
                 model: model,
                 store: model.settingsStore,
+                selection: panelSelection,
                 openSettings: { [weak self] in self?.showSettings() },
                 openFanService: { [weak self] in self?.showSettings(pane: .motherboard) },
                 quit: { NSApplication.shared.terminate(nil) }
@@ -115,17 +125,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     private func observeModel() {
+        // Any telemetry event can also expire an older CPU or GPU reading.
         model.objectWillChange
-            .receive(on: RunLoop.main)
+            .merge(with: model.settingsStore.objectWillChange)
             .sink { [weak self] in
-                DispatchQueue.main.async { self?.updateStatusItem() }
-            }
-            .store(in: &cancellables)
-
-        model.settingsStore.objectWillChange
-            .receive(on: RunLoop.main)
-            .sink { [weak self] in
-                DispatchQueue.main.async { self?.updateStatusItem() }
+                self?.menuUpdates.schedule { [weak self] in self?.updateStatusItem() }
             }
             .store(in: &cancellables)
     }
@@ -160,11 +164,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private func updateStatusItem() {
         guard let button = statusItem.button else { return }
         let items = model.menuBarItems
-        var help = ["LiquidBar", model.menuBarText]
+        let display = MenuBarDisplay(items: items, alert: model.severity, appearance: button.effectiveAppearance.name)
+        guard menuUpdates.needsRender(display) else { return }
+        var help = ["LiquidBar", display.text]
         if items.contains(where: { $0.sensor == .gpu }) { help.append(L10n.text("menuBarGPUColorHelp")) }
         if model.severity != .normal { help.append(L10n.text("menuBarAlertHelp")) }
         button.toolTip = help.joined(separator: "\n")
-        button.setAccessibilityLabel("LiquidBar, " + model.menuBarText)
+        button.setAccessibilityLabel("LiquidBar, " + display.text)
         button.effectiveAppearance.performAsCurrentDrawingAppearance {
             button.attributedTitle = MenuBarTemperatureRenderer.title(items: items, alert: model.severity)
         }
@@ -178,6 +184,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         guard let button = statusItem.button else { return }
         model.setPopoverOpen(true)
         if !isPreview { model.refreshNow() }
+        preparePopoverContent()
         if isPreview { NSApplication.shared.activate(ignoringOtherApps: true) }
         // NSPopover positions itself once, using the size it has right now. Left
         // unset, the content widens after placement and runs off the screen.
@@ -256,6 +263,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         NSApplication.shared.activate(ignoringOtherApps: true)
         onboardingWindow?.makeKeyAndOrderFront(nil)
+    }
+}
+
+struct MenuBarDisplay: Equatable {
+    let text: String
+    let levels: [AlertSeverity?]
+    let alert: AlertSeverity
+    let appearance: NSAppearance.Name
+
+    init(items: [MenuBarTemperatureItem], alert: AlertSeverity, appearance: NSAppearance.Name) {
+        text = items.map(\.accessibilityText).joined(separator: "  ")
+        levels = items.map(\.level)
+        self.alert = alert
+        self.appearance = appearance
+    }
+}
+
+@MainActor
+final class MenuBarUpdates {
+    private var pending = false
+    private var lastDisplay: MenuBarDisplay?
+
+    func schedule(_ update: @escaping @MainActor () -> Void) {
+        // objectWillChange fires before assignment. Read once after this burst of writes.
+        guard !pending else { return }
+        pending = true
+        DispatchQueue.main.async {
+            self.pending = false
+            update()
+        }
+    }
+
+    func needsRender(_ display: MenuBarDisplay) -> Bool {
+        guard display != lastDisplay else { return false }
+        lastDisplay = display
+        return true
     }
 }
 

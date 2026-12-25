@@ -1,7 +1,117 @@
 import Foundation
 import AppKit
+import SwiftUI
 import Testing
 @testable import LiquidBar
+
+@Test @MainActor
+func closingCurveEditorFlushesOnlyTheLatestPendingEdit() async throws {
+    let edit = CurvePointEdit()
+    var values: [Int] = []
+    let commit: (Int) -> Void = { values.append($0) }
+    edit.schedule("6", current: 50, commit: commit)
+    edit.schedule("62", current: 50, commit: commit)
+    edit.flush(commit)
+    edit.flush(commit)
+    #expect(values == [62])
+    #expect(!edit.isPending)
+    for replacement in ["", "50"] {
+        edit.schedule("70", current: 50, commit: commit)
+        edit.schedule(replacement, current: 50, commit: commit)
+        edit.flush(commit)
+    }
+    #expect(values == [62])
+    edit.schedule("65", current: 62, commit: commit)
+    // Other AppKit tests can occupy the main actor before the debounce task starts.
+    let deadline = ContinuousClock.now + .seconds(5)
+    while edit.isPending && ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    #expect(values == [62, 65])
+    edit.flush(commit)
+    #expect(values == [62, 65])
+}
+
+@Test @MainActor
+func popoverRebuildKeepsSelectionAndFitsBeforePresentation() {
+    _ = NSApplication.shared
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = SettingsStore(baseDirectory: directory)
+    let model = AppModel(settingsStore: store, historyStore: HistoryStore(baseDirectory: directory),
+                         fanServiceInstalled: { false })
+    model.loadPreviewState()
+    let selection = PanelSelection()
+    func makeContent() -> NSHostingController<PopoverView> {
+        let controller = NSHostingController(rootView: PopoverView(
+            model: model, store: store, selection: selection, openSettings: {}, openFanService: {}, quit: {}
+        ))
+        controller.sizingOptions = .preferredContentSize
+        return controller
+    }
+    let popover = NSPopover()
+    popover.contentViewController = makeContent()
+    let coolingSize = popover.contentViewController?.view.fittingSize
+    #expect(coolingSize?.width == 780)
+    selection.tab = .lighting
+    model.selectedRange = .oneHour
+    popover.contentViewController = nil
+    let reopened = makeContent()
+    popover.contentViewController = reopened
+    #expect(reopened.rootView.selection.tab == .lighting)
+    #expect(reopened.rootView.model.selectedRange == .oneHour)
+    #expect(reopened.view.fittingSize.width == coolingSize?.width)
+    #expect(reopened.view.fittingSize.height > 0)
+}
+
+@Test @MainActor
+func menuBarUpdatesReadLatestValuesOncePerBurst() async {
+    let updates = MenuBarUpdates()
+    var value = 0
+    var rendered: [Int] = []
+    for next in 1...3 {
+        updates.schedule { rendered.append(value) }
+        value = next
+    }
+    #expect(rendered.isEmpty)
+    await withCheckedContinuation { done in
+        DispatchQueue.main.async { done.resume() }
+    }
+    #expect(rendered == [3])
+    await withCheckedContinuation { done in
+        updates.schedule {
+            rendered.append(4)
+            done.resume()
+        }
+    }
+    #expect(rendered == [3, 4])
+}
+
+@Test @MainActor
+func menuBarSkipsOnlyVisuallyIdenticalUpdates() {
+    let updates = MenuBarUpdates()
+    func display(_ gpu: Double?, alert: AlertSeverity = .normal,
+                 mode: MenuBarTemperatureDisplay = .cpuAndGPU,
+                 appearance: NSAppearance.Name = .aqua) -> MenuBarDisplay {
+        let items = AppModel.menuBarItems(cpuTemperature: 61, gpuTemperature: gpu, temperatureDisplay: mode)
+        return MenuBarDisplay(items: items, alert: alert, appearance: appearance)
+    }
+    #expect(updates.needsRender(display(69.8)))
+    #expect(!updates.needsRender(display(69.9)))
+    // Both round to 70°, but the second reading has reached the warning threshold.
+    #expect(display(69.9).text == display(70).text)
+    #expect(updates.needsRender(display(70)))
+    #expect(updates.needsRender(display(71)))
+    #expect(updates.needsRender(display(71, alert: .warning)))
+    #expect(updates.needsRender(display(71, alert: .critical)))
+    #expect(updates.needsRender(display(71, alert: .critical, appearance: .darkAqua)))
+    #expect(updates.needsRender(display(71, mode: .gpu)))
+    #expect(updates.needsRender(display(nil, mode: .gpu)))
+    #expect(!updates.needsRender(display(.nan, mode: .gpu)))
+    #expect(updates.needsRender(display(71, mode: .gpu)))
+    #expect(updates.needsRender(display(71, mode: .cpu)))
+    #expect(!updates.needsRender(display(90, mode: .cpu)))
+}
 
 @Test @MainActor
 func menuBarSelectsCPUOrGPU() {

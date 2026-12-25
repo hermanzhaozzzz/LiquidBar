@@ -2,16 +2,18 @@ import Foundation
 import SwiftUI
 import FanControlShared
 
+final class PanelSelection: ObservableObject {
+    enum Tab { case cooling, lighting }
+    @Published var tab: Tab = .cooling
+}
+
 struct PopoverView: View {
     @ObservedObject var model: AppModel
     @ObservedObject var store: SettingsStore
+    @ObservedObject var selection: PanelSelection
     let openSettings: () -> Void
     let openFanService: () -> Void
     let quit: () -> Void
-
-    enum PanelTab: Hashable { case cooling, lighting }
-
-    @State private var tab: PanelTab = .cooling
 
     var body: some View {
         VStack(spacing: 10) {
@@ -31,11 +33,11 @@ struct PopoverView: View {
                         ControlModeOption(id: "cooling", title: L10n.text("tabCooling")),
                         ControlModeOption(id: "lighting", title: L10n.text("tabLighting"))
                     ],
-                    selection: tab == .cooling ? "cooling" : "lighting",
+                    selection: selection.tab == .cooling ? "cooling" : "lighting",
                     fillsWidth: true
-                ) { id in tab = id == "lighting" ? .lighting : .cooling }
+                ) { id in selection.tab = id == "lighting" ? .lighting : .cooling }
             }
-            if tab == .lighting && !lightingRoles.isEmpty {
+            if selection.tab == .lighting && !lightingRoles.isEmpty {
                 lightingPage
             } else {
                 coolingPage
@@ -868,6 +870,36 @@ struct FanCurveEditor: View {
     }
 }
 
+/// Focus loss and popover dismissal can arrive in either order.
+@MainActor
+final class CurvePointEdit {
+    private var pending: Task<Void, Never>?
+    private var typed: Int?
+
+    var isPending: Bool { pending != nil }
+
+    func schedule(_ text: String, current: Int, commit: @escaping (Int) -> Void) {
+        pending?.cancel()
+        pending = nil
+        typed = nil
+        guard let number = Int(text.filter(\.isNumber)), number != current else { return }
+        typed = number
+        pending = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            guard !Task.isCancelled else { return }
+            self?.flush(commit)
+        }
+    }
+
+    func flush(_ commit: (Int) -> Void) {
+        pending?.cancel()
+        pending = nil
+        guard let number = typed else { return }
+        typed = nil
+        commit(number)
+    }
+}
+
 /// A number box that applies what was typed shortly after typing stops, on
 /// Return, or when focus moves away. The menu-bar popover rarely moves focus,
 /// so waiting for that alone would leave typed values unused.
@@ -878,12 +910,18 @@ private struct CurvePointField: View {
     let commit: (Int) -> Void
 
     @State private var text = ""
-    @State private var pending: Task<Void, Never>?
+    @State private var edit = CurvePointEdit()
     @FocusState private var focused: Bool
 
     var body: some View {
         HStack(spacing: 1) {
-            TextField("", text: $text)
+            TextField("", text: Binding(
+                get: { text },
+                set: { input in
+                    text = input
+                    edit.schedule(input, current: value, commit: commit)
+                }
+            ))
                 .textFieldStyle(.plain)
                 .multilineTextAlignment(.trailing)
                 .font(.system(size: 11, design: .monospaced))
@@ -903,31 +941,19 @@ private struct CurvePointField: View {
         .onAppear { text = String(value) }
         .onChange(of: value) { newValue in
             // Follow drags and stored corrections unless the user is mid-typing.
-            if pending == nil { text = String(newValue) }
-        }
-        .onChange(of: text) { newText in
-            guard focused, Int(newText.filter(\.isNumber)) != value else { return }
-            pending?.cancel()
-            pending = Task { @MainActor in
-                try? await Task.sleep(nanoseconds: 800_000_000)
-                guard !Task.isCancelled else { return }
-                apply(resetText: false)
-            }
+            if !edit.isPending { text = String(newValue) }
         }
         .onChange(of: focused) { isFocused in
             if !isFocused { apply() }
         }
-        .onDisappear { pending?.cancel() }
+        .onDisappear { edit.flush(commit) }
     }
 
-    private func apply(resetText: Bool = true) {
-        pending?.cancel()
-        pending = nil
-        let digits = text.filter(\.isNumber)
+    private func apply() {
         // Show the stored value now; a change it causes arrives through onChange(of: value),
         // already adjusted for neighbouring points and limits.
-        if resetText { text = String(value) }
-        if let typed = Int(digits), typed != value { commit(typed) }
+        text = String(value)
+        edit.flush(commit)
     }
 
 }
